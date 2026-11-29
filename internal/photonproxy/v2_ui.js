@@ -328,21 +328,23 @@ function selectTestRoute(route, card) {
   document.querySelector("[data-probe=connectivity]").focus();
 }
 const probeButtons = document.querySelectorAll("[data-probe], #probe");
-function setProbing(busy) {
-  for (const button of probeButtons) button.disabled = busy;
+function setProbing(request = null) {
+  for (const button of probeButtons) button.disabled = Boolean(request);
+  get("download-progress").hidden = request?.kind !== "download";
 }
 function closeTest() {
   pendingProbe?.abort();
   pendingProbe = null;
-  setProbing(false);
+  setProbing();
   testing = null;
   get("route-test").hidden = true;
   showResult("");
 }
-function showResult(message, state = "") {
+function showResult(message, state = "", detail = "") {
   const result = get("result");
   result.textContent = message;
   result.dataset.state = state;
+  result.title = detail;
 }
 function probeSummary(kind, result) {
   if (!result.ok) {
@@ -351,11 +353,14 @@ function probeSummary(kind, result) {
   }
   const total = result.elapsed_ms + " ms";
   switch (kind) {
-    case "connectivity": return "HTTP " + result.http_status + " · " + total;
-    case "dns": return "DNS 查询成功 · " + total;
-    case "download":
-      return result.download_mbps.toFixed(2) + " Mbps · " + (result.bytes / 1048576).toFixed(2) + " MiB · 总耗时 " + total;
-    default: return "连接成功 · " + total;
+    case "connectivity": return "HTTP " + result.http_status + " · 用时 " + total;
+    case "dns": return "DNS 查询成功 · 用时 " + total;
+    case "download": {
+      const size = (result.bytes / 1048576).toFixed(2) + " MiB";
+      return "正文 " + result.download_mbps.toFixed(2) + " Mbps · " + size + " / " + result.transfer_ms +
+        " ms · 全程 " + total;
+    }
+    default: return "连接成功 · 用时 " + total;
   }
 }
 async function probe(request) {
@@ -363,17 +368,21 @@ async function probe(request) {
   if (!route || pendingProbe) return;
   const controller = new AbortController();
   pendingProbe = controller;
-  setProbing(true);
-  showResult("正在测试 " + route.name + "…", "pending");
+  setProbing(request);
+  showResult(request.kind === "download" ? "正在下载测速…" : "正在测试 " + route.name + "…", "pending");
   try {
     const result = await api("/v1/routes/" + encodeURIComponent(route.name) + "/probe", "POST", request, controller.signal);
-    if (pendingProbe === controller) showResult(probeSummary(request.kind, result), result.ok ? "success" : "error");
+    if (pendingProbe === controller) {
+      const detail = result.ok && request.kind === "download"
+        ? "全程包含代理建连、HTTPS 握手、等待响应和下载。正文从收到 HTTP 响应头后开始计时。" : "";
+      showResult(probeSummary(request.kind, result), result.ok ? "success" : "error", detail);
+    }
   } catch (error) {
     if (pendingProbe === controller) showResult(error.message, "error");
   } finally {
     if (pendingProbe === controller) {
       pendingProbe = null;
-      setProbing(false);
+      setProbing();
     }
   }
 }

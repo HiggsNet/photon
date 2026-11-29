@@ -150,6 +150,7 @@ button.danger:hover:not(:disabled) { background: #fff0f1; }
 .probe-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: .5rem; }
 .probe-actions button { display: grid; text-align: left; }
 .probe-actions small { font-weight: 400; }
+#download-progress { width: 100%; height: .55rem; accent-color: var(--accent); }
 #result { font-variant-numeric: tabular-nums; font-weight: 600; }
 #result[data-state="success"] { background: #e7f6ef; color: #1b6346; }
 #result[data-state="error"] { background: #fff0f1; color: var(--danger); }

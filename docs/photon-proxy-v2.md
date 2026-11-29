@@ -254,8 +254,12 @@ before restarting.
 
 The saved-route probes use the configured hops. TCP connectivity checks for
 HTTP 204 at `https://www.google.com/generate_204`. UDP queries
-`example.com` at `1.1.1.1:53`. The Cloudflare download counts exactly
-4,194,304 bytes and reports the body transfer rate and total elapsed time.
+`example.com` at `1.1.1.1:53`. The Cloudflare download uses a single HTTPS
+request for 64 MiB and reports a rate only for a complete transfer.
+`download_mbps` divides the received bits by the time spent reading the HTTP
+body after the response headers. `transfer_ms` reports that duration in
+milliseconds. `elapsed_ms` covers route setup, TLS, the response wait, and
+the transfer.
 Custom targets can check private exits with a TCP connection or a DNS query.
 
 TCP and UDP share the same route. The exit applies its destination policy to

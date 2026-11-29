@@ -20,8 +20,8 @@ import (
 const (
 	v2ConnectivityURL = "https://www.google.com/generate_204"
 	v2DNSAddress      = "1.1.1.1:53"
-	v2DownloadURL     = "https://speed.cloudflare.com/__down?bytes=4194304"
-	v2DownloadBytes   = 4 * 1024 * 1024
+	v2DownloadURL     = "https://speed.cloudflare.com/__down"
+	v2DownloadBytes   = 64 * 1024 * 1024
 	v2QuickTimeout    = 8 * time.Second
 	v2DownloadTimeout = 60 * time.Second
 )
@@ -69,7 +69,8 @@ func probeV2(ctx context.Context, opener tunnelOpener, request v2ProbeRequest) v
 	case "connectivity":
 		err = probeV2HTTPS(ctx, opener, v2ConnectivityURL, http.StatusNoContent, 0, nil, &result)
 	case "download":
-		err = probeV2HTTPS(ctx, opener, v2DownloadURL, http.StatusOK, v2DownloadBytes, nil, &result)
+		url := fmt.Sprintf("%s?bytes=%d", v2DownloadURL, v2DownloadBytes)
+		err = probeV2HTTPS(ctx, opener, url, http.StatusOK, v2DownloadBytes, nil, &result)
 	case "dns":
 		err = probeV2UDP(ctx, opener, netip.MustParseAddrPort(v2DNSAddress))
 	case "":

@@ -34,8 +34,9 @@
       <div class="probe-actions">
         <button type="button" data-probe="connectivity">连通性 <small>TCP · Google 204</small></button>
         <button type="button" data-probe="dns">UDP DNS <small>1.1.1.1</small></button>
-        <button type="button" data-probe="download">下载测速 <small>Cloudflare · 4 MiB</small></button>
+        <button type="button" data-probe="download">下载测速 <small>Cloudflare · 64 MiB</small></button>
       </div>
+      <progress id="download-progress" aria-label="下载测速进行中" hidden></progress>
       <p id="result" role="status" aria-live="polite"></p>
       <details>
         <summary>自定义测试目标</summary>

@@ -289,12 +289,13 @@ func TestV2RelayExitAndRotation(t *testing.T) {
 		}
 	}
 	assertEcho(stream)
+	const probeBytes = 4 * 1024 * 1024
 	probeSite := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/generate_204":
 			w.WriteHeader(http.StatusNoContent)
 		case "/__down":
-			_, _ = w.Write(make([]byte, v2DownloadBytes))
+			_, _ = w.Write(make([]byte, probeBytes))
 		default:
 			http.NotFound(w, r)
 		}
@@ -306,9 +307,14 @@ func TestV2RelayExitAndRotation(t *testing.T) {
 		connectivity.HTTPStatus != http.StatusNoContent {
 		t.Fatalf("HTTPS connectivity probe: %+v, %v", connectivity, err)
 	}
-	if err := probeV2HTTPS(ctx, client, probeSite.URL+"/__down", http.StatusOK, v2DownloadBytes, testTLS, &download); err != nil ||
-		download.Bytes != v2DownloadBytes || download.DownloadMbps <= 0 {
+	if err := probeV2HTTPS(ctx, client, probeSite.URL+"/__down", http.StatusOK, probeBytes, testTLS, &download); err != nil ||
+		download.Bytes != probeBytes || download.TransferMS <= 0 || download.DownloadMbps <= 0 {
 		t.Fatalf("HTTPS download probe: %+v, %v", download, err)
+	}
+	var incomplete v2ProbeResult
+	if err := probeV2HTTPS(ctx, client, probeSite.URL+"/__down", http.StatusOK, probeBytes+1, testTLS, &incomplete); err == nil ||
+		incomplete.Bytes != probeBytes || incomplete.DownloadMbps != 0 {
+		t.Fatalf("incomplete HTTPS download probe: %+v, %v", incomplete, err)
 	}
 	socksManager, err := b.startClient(map[string]clientRoute{"local": {Listen: "127.0.0.1:0", Hops: []string{"c/truenas@photon"}}})
 	if err != nil {
