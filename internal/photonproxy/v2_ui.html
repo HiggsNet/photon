@@ -8,7 +8,7 @@
 <header class="masthead">
   <div class="frame masthead-inner">
     <h1>Photon Proxy</h1>
-    <form id="auth" class="line">
+    <form id="auth" class="line" hidden>
       <label>管理令牌 <input id="token" type="password" autocomplete="off"></label>
       <button>连接</button>
     </form>
@@ -56,15 +56,16 @@
     <div class="panels">
       <div>
         <form id="route-form">
-          <div class="fields">
+          <p id="edit-meta" hidden></p>
+          <div id="route-fields" class="fields">
             <label>路径名 <input id="name" required maxlength="80"></label>
             <label>SOCKS5 监听地址 <input id="listen" aria-describedby="listen-hint" placeholder="留空使用默认地址"></label>
           </div>
           <p id="listen-hint" class="muted"></p>
           <div class="hop-group" role="group" aria-labelledby="relay-title">
             <div class="section-head">
-              <h3 id="relay-title">中继 <small>可选</small></h3>
-              <button type="button" id="add-relay">＋ 添加中继</button>
+              <h3 id="relay-title">中继</h3>
+              <button type="button" id="add-relay">＋ 中继</button>
             </div>
             <div id="relays"></div>
           </div>
@@ -72,21 +73,18 @@
             <h3 id="exit-title">出口</h3>
             <div id="exit"></div>
           </div>
-          <p id="preview" class="preview" hidden></p>
+          <p id="preview" class="path preview" aria-label="路径预览" hidden></p>
           <div class="line form-actions"><button type="button" id="reset">清空</button><button class="primary" id="save">创建路径</button></div>
         </form>
       </div>
-      <section class="directory-panel" aria-labelledby="directory-title">
-        <h3 id="directory-title">Gossip 节点目录</h3>
+      <section class="directory-panel" aria-label="节点目录">
+        <div class="directory-controls" role="group" aria-label="节点角色">
+          <button type="button" id="show-exits" aria-pressed="true" aria-controls="directory-exits">出口</button>
+          <button type="button" id="show-relays" aria-pressed="false" aria-controls="directory-relays">中继</button>
+        </div>
         <p id="directory-status" class="muted" role="status"></p>
-        <div class="directory-group">
-          <h4>出口</h4>
-          <ul id="directory-exits" class="directory"></ul>
-        </div>
-        <div class="directory-group">
-          <h4>中继</h4>
-          <ul id="directory-relays" class="directory"></ul>
-        </div>
+        <ul id="directory-exits" class="directory" aria-label="出口"></ul>
+        <ul id="directory-relays" class="directory" aria-label="中继" hidden></ul>
       </section>
     </div>
   </dialog>

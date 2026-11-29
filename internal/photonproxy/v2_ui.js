@@ -1,5 +1,4 @@
 const get = (id) => document.getElementById(id);
-const links = { h24: "公网 IPv4", h26: "公网 IPv6", h2p: "Photon Mesh", h2l4: "Photon IPsec 直连 IPv4", h2l6: "Photon IPsec 直连 IPv6" };
 const aliases = { "public-v4": "h24", "public-v6": "h26", photon: "h2p", "link-local-v4": "h2l4", "link-local-v6": "h2l6" };
 const relayLimit = 7;
 let token = "";
@@ -22,7 +21,10 @@ async function api(path, method = "GET", body, signal) {
   if (token) headers.set("Authorization", "Bearer " + token);
   if (body !== undefined) headers.set("Content-Type", "application/json");
   const response = await fetch(path, { method, headers, signal, body: body === undefined ? undefined : JSON.stringify(body) });
-  if (response.status === 401) throw new Error("请输入正确的管理令牌。");
+  if (response.status === 401) {
+    get("auth").hidden = false;
+    throw new Error("请输入管理令牌。");
+  }
   if (!response.ok) {
     const data = await response.text();
     let detail;
@@ -52,7 +54,7 @@ function field(label, input) {
 }
 function parentZone() { return directory.origin.split(".").slice(1).join("."); }
 function fullZone(zone) {
-  return !zone || zone.endsWith(".") ? zone : zone + "." + parentZone();
+  return !zone || zone.endsWith(".") || !directory.origin ? zone : zone + "." + parentZone();
 }
 function shortZone(zone) {
   const parent = parentZone();
@@ -63,12 +65,21 @@ function selector(node) {
 }
 function nodeName(value) {
   const [zone, id] = value.split("/");
-  return shortZone(zone) + (id && id !== "exit" ? " / " + id : "");
+  return shortZone(zone) + (id && id !== "exit" ? "/" + id : "");
 }
 function splitHop(hop) {
   const [name, link = ""] = hop.split("@");
   const [zone, id] = name.split("/");
   return { node: fullZone(zone) + (id && id !== "exit" ? "/" + id : ""), link: aliases[link] || link };
+}
+function renderPath(element, hops) {
+  const parts = hops.map(({ node, link, placeholder }, index) => {
+    const hop = node ? textElement("code", nodeName(node) + "@" + (link || "…"), "path-hop")
+      : textElement("span", placeholder, "path-hop muted");
+    if (node && link) hop.title = node + "@" + link;
+    return index ? [" → ", hop] : [hop];
+  });
+  element.replaceChildren(...parts.flat());
 }
 
 function compareText(a, b) {
@@ -89,16 +100,17 @@ function hopRow(role, hop = "") {
   const row = document.createElement("div");
   row.className = "hop";
   const node = document.createElement("select");
-  node.className = "node-select";
   const link = document.createElement("select");
   node.required = true;
   link.required = true;
   function renderLinks(selected) {
     const known = directory[role === "exit" ? "exits" : "relays"].find((candidate) => selector(candidate) === node.value);
-    link.replaceChildren(new Option("选择连接方式", ""));
-    for (const code of known?.links || []) link.append(new Option(links[code] || code, code));
+    link.replaceChildren(new Option("选择", ""));
+    for (const code of known?.links || []) link.append(new Option(code, code));
     if (selected && !known?.links.includes(selected)) {
-      link.append(new Option((links[selected] || selected) + "（目录未提供）", selected, false, true));
+      const fallback = new Option(selected, selected);
+      fallback.title = "目录未提供此链路";
+      link.append(fallback);
     }
     link.value = selected || "";
     link.disabled = !node.value;
@@ -107,17 +119,17 @@ function hopRow(role, hop = "") {
     node.replaceChildren(new Option(role === "exit" ? "选择出口" : "选择中继", ""));
     for (const candidate of directory[role === "exit" ? "exits" : "relays"]) {
       const value = selector(candidate);
-      node.append(new Option(value, value));
+      node.append(new Option(nodeName(value), value));
     }
     if (selected && ![...node.options].some((option) => option.value === selected)) {
-      node.append(new Option(selected + "（目录未提供）", selected));
+      node.append(new Option(nodeName(selected) + "（目录未提供）", selected));
     }
     node.value = selected || "";
     renderLinks(selectedLink);
   }
   const item = {
     row, node, link,
-    refresh() { renderNodes(node.value, link.value); },
+    refresh() { renderNodes(splitHop(node.value).node, link.value); },
     choose(value) {
       const previousLink = node.value === value ? link.value : "";
       renderNodes(value, previousLink);
@@ -126,8 +138,8 @@ function hopRow(role, hop = "") {
   };
   node.addEventListener("change", () => { renderLinks(""); preview(); });
   link.addEventListener("change", preview);
-  item.nodeLabel = textElement("span", role === "exit" ? "出口节点" : "中继节点");
-  row.append(field(item.nodeLabel, node), field("连接方式", link));
+  item.nodeLabel = textElement("span", "节点");
+  row.append(field(item.nodeLabel, node), field("链路", link));
   if (role === "relay") {
     const actions = document.createElement("div");
     actions.className = "hop-actions";
@@ -180,13 +192,14 @@ function addRelay(value = "") {
   else item.node.focus();
 }
 function preview() {
-  const rows = [...relayRows, exitRow].filter((item) => item?.node.value);
-  const parts = rows.map((item) => {
-    const role = item === exitRow ? "出口" : "中继";
-    return role + " " + nodeName(item.node.value) + " · " + (links[item.link.value] || "待选连接方式");
-  });
-  get("preview").textContent = parts.length ? "本机 → " + parts.join(" → ") : "";
-  get("preview").hidden = !parts.length;
+  const path = get("preview");
+  const hops = [...relayRows, exitRow].map((item) => ({
+    node: item.node.value,
+    link: item.link.value,
+    placeholder: item === exitRow ? "待选出口" : "待选中继",
+  }));
+  path.hidden = !hops.some(({ node }) => node);
+  renderPath(path, hops);
 }
 function formHops() {
   if (!exitRow.node.value) throw new Error("请选择出口。");
@@ -198,19 +211,21 @@ function formHops() {
 }
 function updateListenHint() {
   get("listen").placeholder = settings?.socks5_default_listen || "留空使用默认地址";
-  get("listen-hint").textContent = editing ? "切换路径时保留当前监听地址。"
-    : settings?.socks5_allowed_sources?.length ? "可填写 0.0.0.0:1080 或指定本机 IP 和端口。端口填 0 可自动分配。"
-    : settings ? "当前仅允许本机监听。监听其他地址需配置 client.allowed_sources。" : "";
+  get("listen-hint").textContent = editing || !settings ? "" : settings.socks5_allowed_sources?.length
+    ? "端口填 0 自动分配。" : "仅限本机监听。";
 }
 function edit(route = null) {
   editing = route;
   get("edit-title").textContent = route ? "调整路径" : "新建路径";
   get("save").textContent = route ? "保存路径" : "创建路径";
   get("reset").textContent = route ? "取消" : "清空";
-  get("name").value = route?.name || "";
-  get("name").readOnly = Boolean(route);
-  get("listen").value = route?.listen || "";
-  get("listen").readOnly = Boolean(route);
+  get("route-fields").hidden = Boolean(route);
+  get("name").disabled = Boolean(route);
+  get("name").value = "";
+  get("listen").value = "";
+  const meta = get("edit-meta");
+  meta.hidden = !route;
+  if (route) meta.replaceChildren(textElement("strong", route.name), textElement("code", route.listen));
   updateListenHint();
   exitRow = hopRow("exit", route?.hops.at(-1));
   get("exit").replaceChildren(exitRow.row);
@@ -219,6 +234,7 @@ function edit(route = null) {
 }
 function openEditor(route = null) {
   edit(route);
+  showDirectory("exits");
   editor.showModal();
   status("");
   get(route ? "edit-title" : "name").focus();
@@ -232,52 +248,52 @@ function renderRoutes(routes) {
   for (const route of routes) {
     const card = textElement("li", "", "route-card");
     const head = textElement("div", "", "route-head");
+    const info = textElement("div", "", "route-info");
     const identity = textElement("div", "", "route-identity");
     identity.append(textElement("h3", route.name), textElement("code", route.listen));
+    const path = textElement("p", "", "path");
+    renderPath(path, route.hops.map(splitHop));
+    info.append(identity, path);
     const actions = textElement("div", "", "line route-actions");
     const remove = button("删除", () => attempt(() => deleteRoute(route)));
     remove.className = "danger";
     actions.append(button("调整", () => openEditor(route)),
       button("测试", () => selectTestRoute(route, card)), remove);
-    head.append(identity, actions);
-    const path = textElement("ol", "", "route-hops");
-    for (const [index, hop] of route.hops.entries()) {
-      const value = splitHop(hop);
-      const end = index === route.hops.length - 1;
-      const step = textElement("li", "", end ? "step exit-step" : "step");
-      step.title = hop;
-      step.append(textElement("small", end ? "出口" : "中继 " + (index + 1)),
-        textElement("strong", nodeName(value.node)),
-        textElement("small", links[value.link] || value.link));
-      path.append(step);
-    }
-    card.append(head, path);
+    head.append(info, actions);
+    card.append(head);
     if (testing?.name === route.name) card.append(testPanel);
     body.append(card);
   }
   if (testing && !routes.some((route) => route.name === testing.name)) closeTest();
 }
+const directoryRoles = [["exits", "出口"], ["relays", "中继"]];
+function showDirectory(active) {
+  for (const [key] of directoryRoles) {
+    get("show-" + key).setAttribute("aria-pressed", String(active === key));
+    get("directory-" + key).hidden = active !== key;
+  }
+}
 function renderDirectory(data) {
   directory = { ...data, exits: [...data.exits].sort(compareNodes), relays: [...data.relays].sort(compareNodes) };
-  get("directory-status").textContent = data.ready ? "" : "Gossip 目录暂不可用。";
-  for (const [key, role] of [["exits", "exit"], ["relays", "relay"]]) {
+  get("directory-status").textContent = data.ready ? "" : "节点目录暂不可用。";
+  for (const [key, label] of directoryRoles) {
+    const isExit = key === "exits";
     const list = get("directory-" + key);
+    get("show-" + key).textContent = data.ready ? label + " " + directory[key].length : label;
     list.replaceChildren();
     if (!directory[key].length && data.ready) {
-      list.append(textElement("li", role === "exit" ? "未发现可选出口" : "未发现可选中继", "muted"));
+      list.append(textElement("li", "未发现可选" + label, "muted"));
     }
     for (const candidate of directory[key]) {
       const value = selector(candidate);
       const row = document.createElement("li");
-      const title = textElement("strong", value);
-      const details = [candidate.links.map((code) => links[code] || code).join(" / ")];
-      if (role === "exit" && !candidate.discoverable) details.push("目标范围未公告");
-      const info = document.createElement("div");
-      info.append(title, textElement("p", details.join(" · "), "muted"));
-      row.append(button(role === "exit" ? "选为出口" : "加入中继", () => attempt(() => {
-        if (role === "exit") { exitRow.choose(value); preview(); }
+      const pick = button(nodeName(value), () => attempt(() => {
+        if (isExit) { exitRow.choose(value); preview(); }
         else addRelay(value);
-      })), info);
+      }));
+      pick.title = value + (isExit && !candidate.discoverable ? "（目标范围未公告）" : "");
+      pick.setAttribute("aria-label", (isExit ? "选择出口 " : "添加中继 ") + nodeName(value));
+      row.append(pick, textElement("code", candidate.links.join(" "), "directory-links"));
       list.append(row);
     }
   }
@@ -287,6 +303,7 @@ function renderDirectory(data) {
 }
 async function refresh() {
   const [routes, peers, admin] = await Promise.all([api("/v1/routes"), api("/v1/endpoints"), api("/v1/admin")]);
+  get("auth").hidden = true;
   settings = admin;
   updateListenHint();
   renderDirectory(peers);
@@ -371,6 +388,7 @@ get("auth").addEventListener("submit", (event) => {
 });
 get("refresh").onclick = () => attempt(refresh);
 get("new-route").onclick = () => openEditor();
+for (const [key] of directoryRoles) get("show-" + key).onclick = () => showDirectory(key);
 get("close-editor").onclick = () => { if (!saving) editor.close(); };
 editor.addEventListener("cancel", (event) => { if (saving) event.preventDefault(); });
 get("add-relay").onclick = () => attempt(() => addRelay());
