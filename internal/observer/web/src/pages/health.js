@@ -10,7 +10,7 @@ import { kvTable } from '../components/kv.js';
 import { stateBadge, badge, dot } from '../components/badge.js';
 import { sparkline } from '../components/chart.js';
 import { historyPanel, bindHistory } from './health_history.js';
-import { directoryRow, linkDirectory, renderInspector, renderInspectorLoading, underlayLabel } from '../components/inspector.js';
+import { linkDirectory, linkFamilyRows, linkPeerKey, renderInspector, renderInspectorLoading, underlayLabel } from '../components/inspector.js';
 
 export const deps = ['/health'];
 
@@ -29,8 +29,7 @@ onItemInvalidate((type, payload) => {
 
 function healthValue(item) { return item && item.health; }
 
-// Rows are keyed by probe (probe_id), not link instance: during rotation a
-// single instance_id has active/staged/old probes that must stay distinct.
+// Each state button selects a specific probe, including during rotation.
 function probeID(item) {
     const h = healthValue(item) || {};
     return h.probe_id || h.instance_id || '';
@@ -43,25 +42,37 @@ function roleBadge(h) {
     return badge(role, tone);
 }
 
-function linkRow(item, selected, showRole, showGroup) {
+function stateButton(item, selected) {
     const h = healthValue(item) || {};
-    const large = h.large_probe;
     const state = h.state || 'unknown';
-    const family = underlayLabel(item);
-    const familyColumn = family === 'IPv4' || family === 'IPv6';
-    const probe = [h.probe_type, !familyColumn && family, showGroup && item.group_id].filter(Boolean).join(' · ');
-    const rtt = h.last_rtt_ms > 0 ? ms(h.last_rtt_ms) : 'No RTT';
-    const issue = h.last_failure || large?.last_failure;
-    const problem = issue?.message || issue?.code || '';
-    return directoryRow(probeID(item), probeID(item), selected, `
-        <span class="directory-path">${showRole ? roleBadge(h) : ''}<span title="${esc(probe)}">${esc(probe || '–')}</span></span>
-        <span class="directory-name directory-problem" title="${esc(problem)}">${esc(problem || '–')}</span>
-        <span class="directory-status">${dot(state)}<span>${esc(state)}</span></span>
-        <span class="directory-number">${h.sent > 0 ? pct(h.loss_ratio_pct) : '–'}</span>
-        <span class="directory-number">${large && large.sent > 0 ? pct(Number(large.loss_ratio_pct).toFixed(1)) : '–'}</span>
-        <span class="directory-number">${family === 'IPv4' ? rtt : '–'}</span>
-        <span class="directory-number">${family === 'IPv6' ? rtt : '–'}</span>
-    `);
+    const label = `${item.peer_zone || 'Unknown host'} · ${underlayLabel(item)} · ${h.probe_role || 'active'} · ${state}`;
+    return `<button type="button" class="health-state" data-directory-key="${esc(probeID(item))}"
+        aria-pressed="${item === selected}" aria-label="${esc(label)}" title="${esc(label)}">${dot(state)}</button>`;
+}
+
+function linkCells(items, selected) {
+    const pair = (render, missing = '–') => items.map(item => item ? render(item) : missing)
+        .join('<span class="health-separator" aria-hidden="true">/</span>');
+    const metric = render => pair(item => render(healthValue(item) || {}));
+    return `
+        <span class="health-states">${pair(item => stateButton(item, selected), '<span class="health-state-missing">–</span>')}</span>
+        <span class="directory-number">${metric(h => h.sent > 0 ? pct(h.loss_ratio_pct) : '–')}</span>
+        <span class="directory-number">${metric(h => h.large_probe?.sent > 0 ? pct(Number(h.large_probe.loss_ratio_pct).toFixed(1)) : '–')}</span>
+        <span class="directory-number">${metric(h => h.last_rtt_ms > 0 ? ms(h.last_rtt_ms) : '–')}</span>`;
+}
+
+function healthRows(links, selected, group) {
+    // A current probe is called old as soon as that family's staged link appears.
+    const staged = links.filter(item => healthValue(item)?.probe_role === 'staged');
+    const current = links.filter(item => healthValue(item)?.probe_role !== 'staged');
+    const old = current.filter(item => healthValue(item)?.probe_role === 'old');
+    let currentLabel = '';
+    if (old.length || staged.length) currentLabel = old.length === current.length ? 'Old' : 'Current';
+    const rows = (items, role) => linkFamilyRows(items).map(pair => ({
+        label: [group, role, pair.length === 1 && underlayLabel(pair[0])].filter(Boolean).join(' · '),
+        cells: linkCells(pair, selected),
+    }));
+    return [...rows(current, currentLabel), ...rows(staged, 'Staged')];
 }
 
 function largeProbePanel(large) {
@@ -158,52 +169,33 @@ function setupSparklines(root) {
 }
 
 export function render(container, route) {
-    const header = pageHeader('Health · Data Plane', '', filterInput(route, 'Filter links…'));
+    const header = pageHeader('Health · Data Plane', 'IPv4 / IPv6', filterInput(route, 'Filter links…'));
     const entry = store.get('/health');
     if (!entry) return renderInspectorLoading(container, route.page, header);
     if (entry.error && !entry.data) { container.innerHTML = header + errorMsg(`Failed to load health: ${entry.error.message}`); return; }
     const data = entry.data || {};
     const filter = (route.filter || '').toLowerCase();
-    const links = (data.links || [])
-        .filter(item => {
-            const h = healthValue(item) || {};
-            return !filter
-                || (h.instance_id || '').toLowerCase().includes(filter)
-                || (h.probe_id || '').toLowerCase().includes(filter)
-                || (h.probe_role || '').toLowerCase().includes(filter)
-                || underlayLabel(item).toLowerCase().includes(filter)
-                || (item.peer_zone || '').toLowerCase().includes(filter)
-                || (item.group_id || '').toLowerCase().includes(filter);
-        })
-        .slice()
+    const allLinks = data.links || [];
+    const matchingPeers = new Set(allLinks.filter(item => {
+        const h = healthValue(item) || {};
+        return [h.instance_id, h.probe_id, h.probe_role, underlayLabel(item), item.peer_zone, item.group_id]
+            .some(value => value?.toLowerCase().includes(filter));
+    }).map(linkPeerKey));
+    const links = allLinks.filter(item => !filter || matchingPeers.has(linkPeerKey(item)))
         .sort((a, b) => compareZones(a.peer_zone, b.peer_zone)
             || String(a.group_id || '').localeCompare(String(b.group_id || ''))
             || underlayLabel(a).localeCompare(underlayLabel(b))
             || String((healthValue(a) || {}).instance_id || '').localeCompare(String((healthValue(b) || {}).instance_id || ''))
             || roleOrder(healthValue(a)) - roleOrder(healthValue(b))
             || probeID(a).localeCompare(probeID(b)));
-    // Select by probe id (unique per active/staged/old probe); fall back to
-    // the active probe when a deep link carries only the link instance id.
+    // Fall back to the logical link when a deep link predates a rotation change.
+    const instanceID = route.selected.replace(/#(?:active|old|staged)$/, '');
     const requested = links.find(item => probeID(item) === route.selected)
-        || links.find(item => {
-            const h = healthValue(item) || {};
-            return h.instance_id === route.selected && (!h.probe_role || h.probe_role === 'active');
-        });
+        || links.find(item => healthValue(item)?.instance_id === instanceID);
     const selected = requested || links[0];
-    // Rotation: several probes share one instance id — mark each row's role.
-    const instanceCount = new Map();
-    (data.links || []).forEach(item => {
-        const id = (healthValue(item) || {}).instance_id || '';
-        instanceCount.set(id, (instanceCount.get(id) || 0) + 1);
-    });
-    const list = linkDirectory(links, (item, showGroup) => {
-        const h = healthValue(item) || {};
-        const showRole = h.probe_role && (h.probe_role !== 'active' || instanceCount.get(h.instance_id) > 1);
-        return linkRow(item, item === selected, showRole, showGroup);
-    });
     renderInspector(container, route, {
-        header, columns: ['Probe', 'Problem', 'State', 'Small loss', 'Large loss', 'IPv4 RTT', 'IPv6 RTT'],
-        list, empty: 'No health data available',
+        header, columns: ['Zone', 'State', 'Small loss', 'Large loss', 'RTT'],
+        list: linkDirectory(links, (items, group) => healthRows(items, selected, group)), empty: 'No health data available',
         detail: detailPanel(selected, data.datasource), selection: probeID(selected), openDetail: !!requested,
     });
     setupSparklines(container);

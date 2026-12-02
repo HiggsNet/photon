@@ -180,15 +180,36 @@
 .inspector-detail > .detail-panel { margin-right: var(--sp-1); }
 
 .inspector-health {
-    grid-template-columns: clamp(550px, 53%, 650px) minmax(0, 1fr);
-    --directory-columns: minmax(4.5em, 1fr) minmax(5em, 1.7fr) 7em repeat(2, 5.5em) repeat(2, 5.1em);
+    grid-template-columns: clamp(560px, 52%, 690px) minmax(0, 1fr);
+    --directory-columns: minmax(0, 1fr) 4.6em 5.5em 7.2em 7.4em;
+    --directory-min-width: 515px;
 }
-.inspector-health .directory { overflow-x: auto; }
-.inspector-health :is(.directory-columns, .directory-scroll) { min-width: 540px; }
-.inspector-overlay { --directory-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr); }
+.inspector-overlay {
+    grid-template-columns: clamp(480px, 46%, 610px) minmax(0, 1fr);
+    --directory-columns: minmax(0, 1.25fr) 7.5em 3.25em minmax(0, 1fr);
+    --directory-min-width: 350px;
+}
+:is(.inspector-health, .inspector-overlay) .directory { overflow-x: auto; }
+:is(.inspector-health, .inspector-overlay) :is(.directory-columns, .directory-scroll) { min-width: var(--directory-min-width); }
+:is(.inspector-health, .inspector-overlay) .directory-columns > :first-child { text-align: left; }
+.health-states { display: flex; align-items: center; justify-content: flex-end; color: var(--text-1); }
+.health-state, .health-state-missing { flex: none; width: 24px; text-align: center; }
+.health-state {
+    display: grid;
+    place-items: center;
+    height: 24px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+    background: transparent;
+    cursor: pointer;
+}
+.health-state .dot { pointer-events: none; }
+.health-state:hover, .health-state:focus-visible, .health-state[aria-pressed="true"] { border-color: var(--accent); }
+.health-separator { color: var(--text-2); }
 .inspector-gossip { --directory-columns: minmax(0, 1fr) 8em 5.5em; }
 .inspector-zones { --directory-columns: minmax(0, 1fr) 5em; }
-.directory-columns, .directory-row {
+.directory-columns, .directory-row, .directory-peer {
     display: grid;
     grid-template-columns: var(--directory-columns);
     align-items: center;
@@ -209,6 +230,20 @@
     scrollbar-gutter: stable;
 }
 .directory-number { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.directory-peer { grid-template-rows: repeat(var(--peer-rows), auto); align-items: stretch; row-gap: 0; }
+.directory-peer + .directory-peer { border-top: 1px solid var(--border); }
+.directory-peer:has([aria-pressed="true"]) { background: color-mix(in srgb, var(--accent) 8%, var(--bg-1)); }
+.directory-peer-zone, .directory-peer-rows {
+    display: grid;
+    grid-row: 1 / -1;
+    grid-template-rows: subgrid;
+    min-width: 0;
+}
+.directory-peer-zone { grid-column: 1; grid-template-columns: minmax(0, 1fr) minmax(0, max-content); align-items: center; text-align: left; }
+.directory-peer-zone > span { grid-column: 1; grid-row: 1 / -1; padding-inline-end: var(--sp-1); font-weight: 600; }
+.directory-peer-zone > small { grid-column: 2; color: var(--text-1); font-size: var(--fs-xs); }
+.directory-peer-rows { grid-column: 2 / -1; grid-template-columns: subgrid; }
+.directory-peer-rows .directory-row { grid-column: 1 / -1; grid-template-columns: subgrid; padding-inline: 0; }
 .directory-group + .directory-group { border-top: 1px solid var(--border); }
 .directory-group h3 {
     display: flex;
@@ -257,9 +292,9 @@ button.directory-row { cursor: pointer; }
 }
 .directory-status .dot { flex: none; order: 1; }
 .inspector-zones .directory-status { color: var(--text-0); }
-.overlay-row { padding-block: var(--sp-1); }
-.overlay-paths, .overlay-summary { display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-1); min-width: 0; }
-.overlay-summary { flex-wrap: wrap; }
+.overlay-paths, .overlay-states { display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-1); min-width: 0; }
+.overlay-states { color: var(--text-1); }
+.overlay-states .dot { pointer-events: none; }
 .overlay-path {
     max-width: 100%;
     min-width: 0;
@@ -347,6 +382,6 @@ button.directory-row { cursor: pointer; }
 }
 
 @media (max-width: 400px) {
-    .directory-row, .directory-columns { gap: var(--sp-1); padding-inline: var(--sp-2); }
+    .directory-row, .directory-columns, .directory-peer { column-gap: var(--sp-1); padding-inline: var(--sp-2); }
     .directory-group h3 { padding-inline: var(--sp-2); }
 }

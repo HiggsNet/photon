@@ -10,7 +10,7 @@ import { kvTable } from '../components/kv.js';
 import { jsonViewer } from '../components/jsonview.js';
 import { stateBadge, dot } from '../components/badge.js';
 import { tableWrap } from '../components/table.js';
-import { directoryGroup, directoryGroups, renderInspector, renderInspectorLoading, underlayLabel } from '../components/inspector.js';
+import { linkDirectory, linkFamilyRows, renderInspector, renderInspectorLoading, underlayLabel } from '../components/inspector.js';
 
 export const deps = ['/links'];
 
@@ -28,27 +28,18 @@ function rotationLabel(li) {
     return rotation.staged_generation ? 'Staged' : '–';
 }
 
-function linkRow(links, selected) {
-    const states = links.map(li => li.state || li.actual_state || 'unknown');
+function linkCells(links, selected) {
     const rotations = links.map(rotationLabel);
-    const state = value => `<span class="directory-status">${dot(value)}<span>${esc(value)}</span></span>`;
-    return `<div class="directory-row overlay-row">
+    const state = li => {
+        const value = li.state || li.actual_state || 'unknown';
+        const label = `${underlayLabel(li)} · ${value}`;
+        return `<span role="img" aria-label="${esc(label)}" title="${esc(label)}">${dot(value)}</span>`;
+    };
+    return `
         <span class="overlay-paths">${links.map(li => `<button type="button" class="overlay-path"
             data-directory-key="${esc(li.id)}" aria-pressed="${li === selected}">${esc(underlayLabel(li))}</button>`).join('<span aria-hidden="true">/</span>')}</span>
-        <span class="overlay-summary">${states[0] === states.at(-1) ? state(states[0]) : states.map(state).join('<span aria-hidden="true">/</span>')}</span>
-        <span class="directory-name" title="${esc(rotations.join(' / '))}">${esc(rotations[0] === rotations.at(-1) ? rotations[0] : rotations.join(' / '))}</span>
-    </div>`;
-}
-
-function linkList(instances, selected) {
-    return directoryGroups(instances, li => li.peer_zone || '-', (peer, items) =>
-        directoryGroups(items, li => li.group_id || '', (group, links) => {
-            const ipv4 = links.filter(li => underlayLabel(li) === 'IPv4');
-            const ipv6 = links.filter(li => underlayLabel(li) === 'IPv6');
-            const pair = ipv4.length === 1 && ipv6.length === 1 ? [ipv4[0], ipv6[0]] : [];
-            const rows = pair.length ? linkRow(pair, selected) : '';
-            return directoryGroup(peer, rows + links.filter(li => !pair.includes(li)).map(li => linkRow([li], selected)).join(''), group);
-        }));
+        <span class="overlay-states">${links.map(state).join('<span aria-hidden="true">/</span>')}</span>
+        <span class="directory-name" title="${esc(rotations.join(' / '))}">${esc(rotations[0] === rotations.at(-1) ? rotations[0] : rotations.join(' / '))}</span>`;
 }
 
 function detailPanel(li) {
@@ -184,7 +175,9 @@ export function render(container, route) {
         || String(a.id || '').localeCompare(String(b.id || '')));
     const requested = instances.find(li => li.id === route.selected);
     const selected = reconcile ? null : requested || instances[0];
-    const list = linkList(instances, selected);
+    const list = linkDirectory(instances, (links, group) => linkFamilyRows(links).map(pair => ({
+        label: group, cells: linkCells(pair.filter(Boolean), selected),
+    })));
     const detail = reconcile ? `<section class="detail-panel">
         <h2>Reconcile</h2>
         ${kvTable([
@@ -197,7 +190,7 @@ export function render(container, route) {
         <details class="record-details"><summary>Skipped (${(data.skipped || []).length})</summary>${tableWrap(skippedTable(data.skipped))}</details>
     </section>` : detailPanel(selected);
     renderInspector(container, route, {
-        header, columns: ['Path', 'State', 'Rotation'], list, empty: 'No link instances match',
+        header, columns: ['Zone', 'Path', 'State', 'Rotation'], list, empty: 'No link instances match',
         detail, selection: reconcile ? reconcileKey : selected?.id || '', openDetail: reconcile || !!requested,
     });
 }

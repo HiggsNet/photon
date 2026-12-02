@@ -2,14 +2,18 @@ import { esc } from '../format.js';
 import { navigate } from '../router.js';
 import { emptyState, loading } from './card.js';
 
-export function directoryGroups(items, groupOf, renderGroup) {
+function groupBy(items, groupOf) {
     const groups = new Map();
     for (const item of items) {
         const name = groupOf(item);
         if (!groups.has(name)) groups.set(name, []);
         groups.get(name).push(item);
     }
-    return Array.from(groups, ([name, group]) => renderGroup(name, group)).join('');
+    return groups;
+}
+
+export function directoryGroups(items, groupOf, renderGroup) {
+    return Array.from(groupBy(items, groupOf), ([name, group]) => renderGroup(name, group)).join('');
 }
 
 export function directoryGroup(name, rows, secondary = '') {
@@ -19,13 +23,22 @@ export function directoryGroup(name, rows, secondary = '') {
     </section>`;
 }
 
-export function linkDirectory(links, renderRow) {
-    const hasMultipleGroups = links.some(link => link.group_id !== links[0].group_id);
-    return directoryGroups(links, link => link.peer_zone || '-', (zone, items) => {
-        const group = items[0].group_id;
-        const mixed = items.some(item => item.group_id !== group);
-        const rows = items.map(item => renderRow(item, mixed)).join('');
-        return directoryGroup(zone, rows, hasMultipleGroups && !mixed ? group : '');
+export function linkPeerKey(link) {
+    return link.peer_zone || link.id || link.health?.instance_id || '';
+}
+
+export function linkDirectory(links, renderRows) {
+    return directoryGroups(links, linkPeerKey, (_key, items) => {
+        const groups = groupBy(items, link => link.group_id || '');
+        const rows = Array.from(groups, ([group, members]) => renderRows(members, groups.size > 1 ? group : '')).flat();
+        const zone = items[0].peer_zone || '–';
+        const labels = rows.some(row => row.label)
+            ? rows.map(({label}) => `<small class="directory-name" title="${esc(label)}">${esc(label)}</small>`).join('')
+            : '';
+        return `<div class="directory-peer" style="--peer-rows:${rows.length}">
+            <div class="directory-peer-zone"><span class="directory-name" title="${esc(zone)}">${esc(zone)}</span>${labels}</div>
+            <div class="directory-peer-rows">${rows.map(({cells}) => `<div class="directory-row">${cells}</div>`).join('')}</div>
+        </div>`;
     });
 }
 
@@ -40,6 +53,18 @@ export function underlayLabel(link) {
     if (family === 'ipv4') return 'IPv4';
     if (family === 'ipv6') return 'IPv6';
     return family && family !== 'default' ? family : link.interface_name || link.desired?.interface_name || 'Default';
+}
+
+export function linkFamilyRows(links) {
+    const families = groupBy(links, underlayLabel);
+    const ipv4 = families.get('IPv4') || [];
+    const ipv6 = families.get('IPv6') || [];
+    families.delete('IPv4');
+    families.delete('IPv6');
+    return [
+        ...Array.from({ length: Math.max(ipv4.length, ipv6.length) }, (_, i) => [ipv4[i], ipv6[i]]),
+        ...Array.from(families.values()).flat().map(link => [link]),
+    ];
 }
 
 const listPositions = new WeakMap();
