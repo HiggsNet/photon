@@ -3,7 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
-	"os"
+	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -16,25 +16,29 @@ import (
 
 const socks5RecordName = "socks5"
 
-func showServices(filter string, includeAll, localOnly, verbose bool) error {
+func showServices(w io.Writer, filter string, includeAll, localOnly, verbose, asJSON bool) error {
 	config, err := loadAppConfig()
 	if err != nil {
 		return err
 	}
-	if view, ok, err := readCanonicalViewViaControl[inspect.ServiceInspection](config, controlRequest{Method: "services_view"}, false); err != nil {
-		return err
-	} else if ok {
-		return inspecttext.WriteServices(os.Stdout, view, filter, includeAll, localOnly, verbose)
-	}
-	common, _, err := loadOfflineOwnerViews(config)
+	view, online, err := readCanonicalViewViaControl[inspect.ServiceInspection](config, controlRequest{Method: "services_view"}, false)
 	if err != nil {
 		return err
 	}
-	if common.State == nil {
-		return errors.New("common state is not initialized")
+	if !online {
+		common, _, err := loadOfflineOwnerViews(config)
+		if err != nil {
+			return err
+		}
+		if common.State == nil {
+			return errors.New("common state is not initialized")
+		}
+		view = inspect.BuildServiceInspection(common.State, time.Now())
 	}
-	view := inspect.BuildServiceInspection(common.State, time.Now())
-	return inspecttext.WriteServices(os.Stdout, view, filter, includeAll, localOnly, verbose)
+	if asJSON {
+		return inspecttext.WriteServicesJSON(w, view, filter, includeAll, localOnly)
+	}
+	return inspecttext.WriteServices(w, view, filter, includeAll, localOnly, verbose)
 }
 
 type serviceMutationRequest struct {

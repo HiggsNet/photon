@@ -8,10 +8,10 @@ import (
 	"text/tabwriter"
 
 	"github.com/HiggsNet/photon/internal/inspect"
+	photonservice "github.com/HiggsNet/photon/pkg/service"
 )
 
-func WriteServices(w io.Writer, view inspect.ServiceInspection, filter string, includeAll, localOnly, verbose bool) error {
-	filter = strings.ToLower(strings.TrimSpace(filter))
+func filterServices(view inspect.ServiceInspection, filter string, includeAll, localOnly bool) ([]inspect.ServiceView, int) {
 	services := make([]inspect.ServiceView, 0, len(view.Services))
 	eligibleCount := 0
 	for _, service := range view.Services {
@@ -37,7 +37,56 @@ func WriteServices(w io.Writer, view inspect.ServiceInspection, filter string, i
 			services = append(services, service)
 		}
 	}
+	return services, eligibleCount
+}
 
+func WriteServicesJSON(w io.Writer, view inspect.ServiceInspection, filter string, includeAll, localOnly bool) error {
+	services, _ := filterServices(view, strings.ToLower(strings.TrimSpace(filter)), includeAll, localOnly)
+	rows := make([]map[string]any, 0, len(services))
+	for _, service := range services {
+		endpoints := service.Endpoints
+		if endpoints == nil {
+			endpoints = []inspect.ServiceEndpointView{}
+		}
+		row := map[string]any{
+			"id":           service.ID,
+			"type":         service.Type,
+			"owner":        service.Owner,
+			"local":        service.Local,
+			"active":       service.Active,
+			"status":       service.Status,
+			"endpoints":    endpoints,
+			"version":      service.Version,
+			"updated_unix": service.UpdatedUnix,
+			"record_key":   service.RecordKey,
+		}
+		switch {
+		case service.Failure != nil:
+			row["failure"] = service.Failure
+		case service.Type == photonservice.TypeHTTP:
+			if service.AuthRequired == nil {
+				return fmt.Errorf("daemon returned no HTTP authentication details for %s; update the running Photon daemon", service.Owner)
+			}
+			row["auth_required"] = *service.AuthRequired
+		case service.Type == photonservice.TypeTrustTunnel:
+			if service.ServerName == "" || service.Fingerprint == "" {
+				return fmt.Errorf("daemon returned no TrustTunnel TLS details for %s; update the running Photon daemon", service.Owner)
+			}
+			row["server_name"] = service.ServerName
+			row["fingerprint"] = service.Fingerprint
+			row["username"] = photonservice.TrustTunnelUser
+			row["password"] = ""
+			row["quic"] = true
+			row["udp"] = true
+		}
+		rows = append(rows, row)
+	}
+	return WriteJSON(w, map[string]any{"managed_zone": view.ManagedZone, "services": rows})
+}
+
+func WriteServices(w io.Writer, view inspect.ServiceInspection, filter string, includeAll, localOnly, verbose bool) error {
+	filter = strings.ToLower(strings.TrimSpace(filter))
+	services, eligibleCount := filterServices(view, filter, includeAll, localOnly)
 	endpointCount := 0
 	for _, service := range services {
 		endpointCount += max(1, len(service.Endpoints))

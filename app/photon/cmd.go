@@ -169,62 +169,70 @@ func cmdFirewall() *cli.Command {
 func cmdService() *cli.Command {
 	return &cli.Command{
 		Name:      "service",
+		Aliases:   []string{"services"},
 		Usage:     "Show and manage signed application service records",
-		UsageText: "photon service [--filter text] [--local] [--all] [--verbose]",
+		UsageText: "photon service [--filter text] [--local] [--all] [--verbose] [--json]",
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "filter", Aliases: []string{"f"}, Usage: "Only show services matching id, type, owner, region, endpoint, or status"},
 			&cli.BoolFlag{Name: "local", Usage: "Only show services published by the managed zone"},
 			&cli.BoolFlag{Name: "all", Usage: "Include withdrawn services"},
 			&cli.BoolFlag{Name: "verbose", Aliases: []string{"v"}, Usage: "Show version, update time, record key, and parse errors"},
+			&cli.BoolFlag{Name: "json", Usage: "Print public service details as JSON"},
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			if cmd.Args().Len() != 0 {
-				return cli.Exit("usage: photon service [--filter text] [--local] [--all] [--verbose]", 1)
+				return cli.Exit("usage: "+cmd.UsageText, 1)
 			}
-			return showServices(cmd.String("filter"), cmd.Bool("all"), cmd.Bool("local"), cmd.Bool("verbose"))
+			return showServices(cmd.Root().Writer, cmd.String("filter"), cmd.Bool("all"), cmd.Bool("local"), cmd.Bool("verbose"), cmd.Bool("json"))
 		},
 		Commands: []*cli.Command{
 			{
 				Name:      "show",
 				Aliases:   []string{"list"},
 				Usage:     "Show publicly advertised services",
-				UsageText: "photon service show [--filter text] [--local] [--all] [--verbose]",
+				UsageText: "photon service show [--filter text] [--local] [--all] [--verbose] [--json]",
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "filter", Aliases: []string{"f"}, Usage: "Only show services matching id, type, owner, region, endpoint, or status"},
 					&cli.BoolFlag{Name: "local", Usage: "Only show services published by the managed zone"},
 					&cli.BoolFlag{Name: "all", Usage: "Include withdrawn services"},
 					&cli.BoolFlag{Name: "verbose", Aliases: []string{"v"}, Usage: "Show version, update time, record key, and parse errors"},
+					&cli.BoolFlag{Name: "json", Usage: "Print public service details as JSON"},
 				},
 				Action: func(ctx context.Context, cmd *cli.Command) error {
 					if cmd.Args().Len() != 0 {
-						return cli.Exit("usage: photon service show [--filter text] [--local] [--all] [--verbose]", 1)
+						return cli.Exit("usage: "+cmd.UsageText, 1)
 					}
 					return showServices(
+						cmd.Root().Writer,
 						effectiveStringFlag(cmd, "filter"),
 						effectiveBoolFlag(cmd, "all"),
 						effectiveBoolFlag(cmd, "local"),
 						effectiveBoolFlag(cmd, "verbose"),
+						effectiveBoolFlag(cmd, "json"),
 					)
 				},
 			},
 			{
 				Name:      "mine",
 				Usage:     "Show services published by the managed zone",
-				UsageText: "photon service mine [--filter text] [--all] [--verbose]",
+				UsageText: "photon service mine [--filter text] [--all] [--verbose] [--json]",
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "filter", Aliases: []string{"f"}, Usage: "Only show local services matching id, type, region, endpoint, or status"},
 					&cli.BoolFlag{Name: "all", Usage: "Include withdrawn services"},
 					&cli.BoolFlag{Name: "verbose", Aliases: []string{"v"}, Usage: "Show version, update time, record key, and parse errors"},
+					&cli.BoolFlag{Name: "json", Usage: "Print public service details as JSON"},
 				},
 				Action: func(ctx context.Context, cmd *cli.Command) error {
 					if cmd.Args().Len() != 0 {
-						return cli.Exit("usage: photon service mine [--filter text] [--all] [--verbose]", 1)
+						return cli.Exit("usage: "+cmd.UsageText, 1)
 					}
 					return showServices(
+						cmd.Root().Writer,
 						effectiveStringFlag(cmd, "filter"),
 						effectiveBoolFlag(cmd, "all"),
 						true,
 						effectiveBoolFlag(cmd, "verbose"),
+						effectiveBoolFlag(cmd, "json"),
 					)
 				},
 			},

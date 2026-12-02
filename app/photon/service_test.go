@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/HiggsNet/photon/pkg/core/zone"
 	"github.com/HiggsNet/photon/pkg/routing"
@@ -44,17 +46,94 @@ func TestServiceCLIExposesTableAndLocalViews(t *testing.T) {
 	if service.Action == nil {
 		t.Fatal("service command does not default to the table view")
 	}
-	requireCommandFlags(t, service, "filter", "local", "all", "verbose")
+	requireCommandFlags(t, service, "filter", "local", "all", "verbose", "json")
 	show := commandByName(service.Commands, "show")
 	if show == nil {
 		t.Fatal("service show command is missing")
 	}
-	requireCommandFlags(t, show, "filter", "local", "all", "verbose")
+	requireCommandFlags(t, show, "filter", "local", "all", "verbose", "json")
 	mine := commandByName(service.Commands, "mine")
 	if mine == nil {
 		t.Fatal("service mine command is missing")
 	}
-	requireCommandFlags(t, mine, "filter", "all", "verbose")
+	requireCommandFlags(t, mine, "filter", "all", "verbose", "json")
+}
+
+func TestServiceJSONMatchesOnlineAndOffline(t *testing.T) {
+	fingerprint := strings.Repeat("ab", 32)
+	rt, managed := buildRouteTestRuntimeWithNetwork(t, true, func(network *zone.NetworkState) {
+		local := network.Zones["pek.catofes."]
+		local.Records["services/trusttunnel"] = &zone.Record{
+			Zone: local.Path, Key: "services/trusttunnel", Type: photonservice.RecordTypeTrustTunnel,
+			Value: []byte(`{"type":"trusttunnel","endpoints":[{"region":"local","address":"fd42:1::22","port":4433}],"server_name":"trusttunnel.pek.catofes","fingerprint":"` + fingerprint + `"}`),
+		}
+		remote := network.Zones["catofes."]
+		remote.Records["services/http"] = &zone.Record{
+			Zone: remote.Path, Key: "services/http", Type: photonservice.RecordTypeHTTP,
+			Value: []byte(`{"type":"http","endpoints":[{"region":"cn","address":"fd42:1::21","port":3128}],"auth_required":true}`),
+		}
+		local.Records["services/http"] = &zone.Record{
+			Zone: local.Path, Key: "services/http", Type: photonservice.RecordTypeHTTP,
+			Value: []byte(`{"type":"http","endpoints":[{"region":"local","address":"fd42:1::21","port":3128}],"active":false}`),
+		}
+	})
+	t.Setenv("PHOTON_STATE", rt.Config.StatePath)
+	socketPath := filepath.Join(rt.Config.DataDir, "photon.sock")
+	t.Setenv("PHOTON_CONTROL_SOCKET", socketPath)
+	run := func(args ...string) string {
+		t.Helper()
+		var out strings.Builder
+		cmd := rootCommand()
+		cmd.Writer = &out
+		if err := cmd.Run(t.Context(), append([]string{"photon"}, args...)); err != nil {
+			t.Fatalf("photon %v: %v", args, err)
+		}
+		return out.String()
+	}
+	decode := func(output string) []map[string]any {
+		t.Helper()
+		var result struct {
+			ManagedZone zone.ZonePath    `json:"managed_zone"`
+			Services    []map[string]any `json:"services"`
+		}
+		if err := json.Unmarshal([]byte(output), &result); err != nil {
+			t.Fatalf("decode services: %v, output = %s", err, output)
+		}
+		if result.ManagedZone != managed || result.Services == nil {
+			t.Fatalf("unexpected service response: %s", output)
+		}
+		return result.Services
+	}
+	offline := run("services", "--json")
+	rows := decode(offline)
+	if len(rows) != 2 || rows[0]["auth_required"] != true || rows[0]["password"] != nil ||
+		rows[1]["server_name"] != "trusttunnel.pek.catofes" || rows[1]["fingerprint"] != fingerprint ||
+		rows[1]["username"] != "photon" || rows[1]["password"] != "" || rows[1]["quic"] != true || rows[1]["udp"] != true {
+		t.Fatalf("unexpected public details: %s", offline)
+	}
+	if local := decode(run("service", "mine", "--json", "--all", "--filter", "HTTP")); len(local) != 1 ||
+		local[0]["status"] != "withdrawn" || local[0]["auth_required"] != false {
+		t.Fatalf("unexpected local withdrawn services: %v", local)
+	}
+	if empty := decode(run("services", "show", "--json", "--local", "--filter", "http")); len(empty) != 0 {
+		t.Fatalf("unexpected local active HTTP services: %v", empty)
+	}
+
+	state, err := openState(rt.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	daemon := newDaemon(rt.Config, state, time.Second, rt.Now)
+	daemon.ControlSocketPath = socketPath
+	stop, err := daemon.startControlServer(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if online := run("service", "--json", "list"); online != offline {
+		t.Fatalf("online and offline service JSON differ:\nonline = %s\noffline = %s", online, offline)
+	}
 }
 
 func TestServicePublishCLIRejectsEndpointWithExplicitPort(t *testing.T) {

@@ -16,23 +16,26 @@ type ServiceInspection struct {
 }
 
 type ServiceView struct {
-	ID          string
-	Type        string
-	Owner       zone.ZonePath
-	Local       bool
-	Active      bool
-	Status      string
-	Endpoints   []ServiceEndpointView
-	Version     uint64
-	UpdatedUnix int64
-	RecordKey   string
-	Failure     *FailureView
+	ID           string
+	Type         string
+	Owner        zone.ZonePath
+	Local        bool
+	Active       bool
+	Status       string
+	Endpoints    []ServiceEndpointView
+	Version      uint64
+	UpdatedUnix  int64
+	RecordKey    string
+	Failure      *FailureView
+	AuthRequired *bool  `json:"auth_required,omitempty"`
+	ServerName   string `json:"server_name,omitempty"`
+	Fingerprint  string `json:"fingerprint,omitempty"`
 }
 
 type ServiceEndpointView struct {
-	Region  string
-	Address string
-	Port    uint16
+	Region  string `json:"region"`
+	Address string `json:"address"`
+	Port    uint16 `json:"port"`
 }
 
 func BuildServiceInspection(state *corestate.VerifiedState, now time.Time) ServiceInspection {
@@ -92,6 +95,11 @@ func BuildServiceInspection(state *corestate.VerifiedState, now time.Time) Servi
 				continue
 			}
 			serviceView.Active = value.IsActive()
+			if value.Type == photonservice.TypeHTTP {
+				serviceView.AuthRequired = &value.AuthRequired
+			}
+			serviceView.ServerName = value.ServerName
+			serviceView.Fingerprint = value.Fingerprint
 			serviceView.Status = "withdrawn"
 			if serviceView.Active {
 				serviceView.Status = "active"

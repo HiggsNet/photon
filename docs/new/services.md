@@ -84,6 +84,8 @@ photon-services publish
 photon service mine
 ```
 
+用 `photon services --json` 查询服务详情，可配合 `--filter`、`--local` 和 `--all`。HTTP 包含 `auth_required`，凭据保存在发布节点。TrustTunnel 包含 `server_name`、`fingerprint` 和公开的客户端参数。
+
 只启动已配置代理的 Compose。artifact 分别位于 `http/`、`socks5/`、`trusttunnel/`，网络位于 `networks/`。工具不会自行启动容器。
 
 `--only http,socks5,trusttunnel` 可过滤 validate/render/prepare/publish 的协议集合，`--only none` 只生成网络，不改输入文件。`withdraw` 使用已发布锁，撤销全部已发布代理，即使该 block 已从当前配置删除。
