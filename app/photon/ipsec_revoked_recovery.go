@@ -10,11 +10,11 @@ import (
 	"github.com/HiggsNet/photon/pkg/transport/ipsec"
 )
 
-// Revoked peers are absent from Desired. After restart their instances must
-// still be reconstructed for teardown, never for admission or new connections.
+// Revoked peers and policy-excluded paths are absent from Desired. After
+// restart their instances must still be reconstructed for teardown.
 // Require the same deterministic connection identity and XFRM ownership checks
 // as normal recovery; a Photon-looking name alone is insufficient.
-func recoverRevokedIPsecInstances(verified *corestate.VerifiedState, groups []ipsec.LinkGroupSpec, connections []ipsec.ConnectionState, sas []ipsec.SAState, links []ipsec.XFRMLinkState, instances map[string]ipsec.LinkInstance, now time.Time) error {
+func recoverUndesiredIPsecInstances(verified *corestate.VerifiedState, groups []ipsec.LinkGroupSpec, connections []ipsec.ConnectionState, sas []ipsec.SAState, links []ipsec.XFRMLinkState, instances map[string]ipsec.LinkInstance, now time.Time, policyExcludedLinks map[zone.ZonePath]map[string]bool) error {
 	peers := make(map[zone.ZonePath]bool)
 	for _, conn := range connections {
 		if conn.LocalIdentity == string(verified.ManagedZone) {
@@ -27,7 +27,12 @@ func recoverRevokedIPsecInstances(verified *corestate.VerifiedState, groups []ip
 		}
 	}
 	for peer := range peers {
-		if !peer.Valid() || !verified.Network.IsZoneRevoked(peer, now) {
+		if !peer.Valid() {
+			continue
+		}
+		revoked := verified.Network.IsZoneRevoked(peer, now)
+		excluded := policyExcludedLinks[peer]
+		if !revoked && len(excluded) == 0 {
 			continue
 		}
 		// Either side may own the inbound port generation. Expired previous
@@ -53,6 +58,9 @@ func recoverRevokedIPsecInstances(verified *corestate.VerifiedState, groups []ip
 			group = group.Normalized()
 			for _, path := range []string{ipsec.DefaultPathKey, "family:" + ipsec.FamilyIPv4, "family:" + ipsec.FamilyIPv6} {
 				base := ipsec.TransportLinkSpec{LocalZone: verified.ManagedZone, PeerZone: peer, OverlayID: group.ID, Provider: group.Provider, PathKey: path, LinkID: ipsec.StableLinkID(verified.ManagedZone, peer, group.ID, path), Generation: generations[0]}
+				if !revoked && !excluded[base.LinkID] {
+					continue
+				}
 				if _, exists := instances[base.LinkID]; exists {
 					continue
 				}

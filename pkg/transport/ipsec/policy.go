@@ -27,21 +27,31 @@ type MeshPolicyRule struct {
 }
 
 // CheckPeerPolicy evaluates an advertised policy from its owner's perspective.
-// Only peer admission is shared; dial preferences and limits stay local.
 func (r OverlayIntentRecord) CheckPeerPolicy(peer zone.ZonePath, records *NodeRecords) error {
+	_, err := r.PeerPolicyFamily(peer, records)
+	return err
+}
+
+// PeerPolicyFamily evaluates admission from the policy owner's perspective
+// and returns the matched rule's underlay family. An empty family allows any
+// family. Address source, path mode, and peer limits stay local to the owner.
+func (r OverlayIntentRecord) PeerPolicyFamily(peer zone.ZonePath, records *NodeRecords) (string, error) {
 	connect, err := ParseMeshPolicyRules(r.Connect)
 	if err != nil {
-		return fmt.Errorf("connect: %w", err)
+		return "", fmt.Errorf("connect: %w", err)
 	}
 	deny, err := ParseMeshPolicyRules(r.Deny)
 	if err != nil {
-		return fmt.Errorf("deny: %w", err)
+		return "", fmt.Errorf("deny: %w", err)
 	}
-	_, reason, detail := selectMeshPolicyRule(peer, records, connect, deny)
+	rule, reason, detail := selectMeshPolicyRule(peer, records, connect, deny)
 	if reason != "" {
-		return fmt.Errorf("%s: %s", reason, detail)
+		return "", fmt.Errorf("%s: %s", reason, detail)
 	}
-	return nil
+	if rule != nil && validFamily(rule.Family) {
+		return rule.Family, nil
+	}
+	return "", nil
 }
 
 func ParseMeshPolicyRule(raw string) (MeshPolicyRule, error) {

@@ -232,7 +232,7 @@ func firstContactPoint(points []ContactPoint) (ContactPoint, bool) {
 
 func strongSwanRemoteAddress(spec TransportLinkSpec, point ContactPoint, hasPoint bool) (string, error) {
 	if !hasPoint {
-		switch pathKeyFamily(spec.PathKey) {
+		switch firstNonEmptyString(pathKeyFamily(spec.PathKey), spec.UnderlayFamily) {
 		case FamilyIPv4:
 			// Older strongSwan releases only recognize %any.  Use an explicit
 			// family-specific subnet so responder matching does not attempt to

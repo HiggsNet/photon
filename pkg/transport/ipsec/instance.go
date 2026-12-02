@@ -414,6 +414,28 @@ func ReconcileLinkInstances(in ReconcileInputs) ReconcileResult {
 			continue
 		}
 		role := roleForSpec(id, spec, in.Roles)
+		connection := connectionsByName[spec.TransportID]
+		if spec.PathKey == DefaultPathKey && (!exists || (existing.IKEName == spec.TransportID && existing.StagedGeneration == 0 && existing.RotatePhase == RotatePhaseIdle)) {
+			// A default path keeps the same ID when its underlay policy
+			// changes. Verify observations before adopting an old config or SA.
+			familyMismatch := connectionUnderlayFamilyMismatch(connection, spec)
+			if !familyMismatch && spec.UnderlayFamily != "" {
+				familyMismatch = saUnderlayFamilyMismatch(findMatchingSA(in.SAs, spec), spec)
+			}
+			if familyMismatch {
+				if inLinkBackoff(existing, now) {
+					result.add(ReconcileActionNoop, &spec, &existing, "apply backoff active")
+					continue
+				}
+				inst := NewLinkInstance(spec, LinkStateConfiguring, now)
+				inst.FailureCount = existing.FailureCount
+				inst.BackoffUntil = existing.BackoffUntil
+				inst.LastFailure = existing.LastFailure
+				result.Instances[id] = inst
+				result.add(ReconcileActionUpdate, &spec, &inst, "driver underlay family policy mismatch")
+				continue
+			}
+		}
 		if role == InitiatorRoleSecondaryStandby {
 			sa := findInstanceSA(in.SAs, existing)
 			if !sa.Established {
@@ -429,7 +451,6 @@ func ReconcileLinkInstances(in ReconcileInputs) ReconcileResult {
 			continue
 		}
 		desiredGen := contactGeneration(spec)
-		connection := connectionsByName[spec.TransportID]
 		loaded := connectionMatchesSpec(connection, spec)
 		_, xfrmMissing := in.MissingXFRMLinks[id]
 		if !exists {
@@ -1780,7 +1801,29 @@ func hasMatchingConnection(states []ConnectionState, spec TransportLinkSpec) boo
 
 func connectionMatchesSpec(state ConnectionState, spec TransportLinkSpec) bool {
 	return state.Name != "" && state.Name == spec.TransportID &&
-		state.LocalIdentity == string(spec.LocalZone) && state.RemoteIdentity == string(spec.PeerZone)
+		state.LocalIdentity == string(spec.LocalZone) && state.RemoteIdentity == string(spec.PeerZone) &&
+		!connectionUnderlayFamilyMismatch(state, spec)
+}
+
+func connectionUnderlayFamilyMismatch(state ConnectionState, spec TransportLinkSpec) bool {
+	if spec.PathKey != DefaultPathKey || state.RemoteEndpoint == "" {
+		return false
+	}
+	host := endpointHost(state.RemoteEndpoint)
+	if spec.UnderlayFamily == "" {
+		// A previously restricted passive wildcard must be widened when
+		// the single-family policy is removed.
+		return spec.PathMode == PathModeExhaustive && spec.InitiatorRole == "" && (host == "0.0.0.0/0" || host == "::/0")
+	}
+	if prefix, err := netip.ParsePrefix(host); err == nil {
+		host = prefix.Addr().String()
+	}
+	return inferIPFamily(host) != spec.UnderlayFamily
+}
+
+func saUnderlayFamilyMismatch(sa SAState, spec TransportLinkSpec) bool {
+	family := saEndpointFamily(sa)
+	return spec.UnderlayFamily != "" && family != "" && family != spec.UnderlayFamily
 }
 
 // RecoverObservedLinkInstance reconstructs an in-memory instance only when an
@@ -1811,7 +1854,7 @@ func RecoverObservedLinkInstance(spec TransportLinkSpec, group LinkGroupSpec, ge
 			continue
 		}
 		state := findMatchingSA(sas, candidate)
-		if state.Established {
+		if state.Established && !saUnderlayFamilyMismatch(state, candidate) {
 			instance := NewLinkInstance(candidate, LinkStateUp, now)
 			instance.RemoteGeneration = candidate.Generation
 			instance.Endpoint = state.Endpoint

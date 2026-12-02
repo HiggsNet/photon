@@ -249,3 +249,42 @@ func TestReconcileRecoveredConnectionAppliesMOBIKEPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestReconcileDefaultPathRespectsUnderlayPolicyAfterRestart(t *testing.T) {
+	now := time.Unix(1717171717, 0)
+	for _, tc := range []struct {
+		name, family, remote, saRemote, action string
+	}{
+		{name: "restrict old wildcard", family: FamilyIPv4, remote: "%any", action: ReconcileActionUpdate},
+		{name: "keep matching IPv4 wildcard", family: FamilyIPv4, remote: "0.0.0.0/0", action: ReconcileActionAdopt},
+		{name: "switch family", family: FamilyIPv6, remote: "0.0.0.0/0", action: ReconcileActionUpdate},
+		{name: "remove restriction", remote: "::/0", action: ReconcileActionUpdate},
+		{name: "reject old SA", family: FamilyIPv4, remote: "0.0.0.0/0", saRemote: "[2001:db8::2]:4500", action: ReconcileActionUpdate},
+		{name: "keep matching SA", family: FamilyIPv6, remote: "::/0", saRemote: "[2001:db8::2]:4500", action: ReconcileActionAdopt},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := TransportLinkSpec{
+				LocalZone: "more.catofes.", PeerZone: "child.catofes.", PathKey: DefaultPathKey, PathMode: PathModeExhaustive,
+				LinkID: "link-default", TransportID: "ipsec-default", UnderlayFamily: tc.family,
+			}
+			input := ReconcileInputs{
+				Desired: []TransportLinkSpec{spec}, Roles: map[string]string{spec.LinkID: ""}, Now: now,
+				Connections: parseConnectionStates(map[string]any{
+					spec.TransportID: map[string]any{
+						"local-1":      map[string]any{"id": string(spec.LocalZone)},
+						"remote-1":     map[string]any{"id": string(spec.PeerZone)},
+						"remote-addrs": []string{tc.remote},
+					},
+				}),
+			}
+			if tc.saRemote != "" {
+				input.SAs = []SAState{{Name: spec.TransportID, Established: true, RemoteEndpoint: tc.saRemote}}
+			}
+			result := ReconcileLinkInstances(input)
+			action := firstAction(result, tc.action)
+			if action == nil || action.Spec == nil || action.Spec.LinkID != spec.LinkID {
+				t.Fatalf("wanted %s for same LinkID, got %+v", tc.action, result.Actions)
+			}
+		})
+	}
+}

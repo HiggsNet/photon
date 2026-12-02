@@ -123,7 +123,9 @@ func gatewayCandidate(ctx context.Context, config *Config, view corestate.View, 
 	localRecords := &ipsec.NodeRecords{Profile: &ipsec.ProfileRecord{
 		Role: ipsec.RoleOut, AddressFamilies: []string{ipsec.FamilyIPv4, ipsec.FamilyIPv6},
 	}}
-	if err := records.OverlayIntents[config.Overlay.ID].CheckPeerPolicy(config.ManagedZone, localRecords); err != nil {
+	intent := records.OverlayIntents[config.Overlay.ID]
+	policyFamily, err := intent.PeerPolicyFamily(config.ManagedZone, localRecords)
+	if err != nil {
 		return fail("gateway policy: " + err.Error())
 	}
 	if !profile.Enabled || (profile.Role != ipsec.RoleIn && profile.Role != ipsec.RoleBoth) {
@@ -146,9 +148,9 @@ func gatewayCandidate(ctx context.Context, config *Config, view corestate.View, 
 		return fail("profile and transport key do not match")
 	}
 	contacts, err := ipsec.ResolveContactPoints(ctx, records.Addresses, records.Ports, now, ipsec.AddressCandidateOptions{Now: now, AllowPrivateLocal: true, DNSResolver: resolver})
-	intent := records.OverlayIntents[config.Overlay.ID]
 	supportsFamily := func(family string) bool {
-		return slices.Contains(profile.AddressFamilies, family) &&
+		return (policyFamily == "" || policyFamily == family) &&
+			slices.Contains(profile.AddressFamilies, family) &&
 			(slices.Contains(intent.PathKeys, ipsec.DefaultPathKey) || slices.Contains(intent.PathKeys, "family:"+family))
 	}
 	if profile.NAT.InboundReachable == ipsec.NATReachableFalse {

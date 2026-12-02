@@ -48,9 +48,10 @@ type LinkPlannerOptions struct {
 }
 
 type LinkPlan struct {
-	Desired []TransportLinkSpec
-	Skipped []PlanSkip
-	Roles   map[string]string // instance ID -> InitiatorRole
+	Desired             []TransportLinkSpec
+	Skipped             []PlanSkip
+	Roles               map[string]string                 // instance ID -> InitiatorRole
+	PolicyExcludedLinks map[zone.ZonePath]map[string]bool // peer -> link IDs eligible for recovery and teardown
 }
 
 type PlanSkip struct {
@@ -71,6 +72,7 @@ func PlanTransportLinks(ctx context.Context, ns *zone.NetworkState, local zone.Z
 	if now.IsZero() {
 		now = time.Now()
 	}
+	localRecords, localRecordsErr := ExtractNodeRecords(ns, local, now)
 	// Index once per plan rather than scanning every peer's SAs for each address.
 	opts.establishedByName = make(map[string][]SAState)
 	for _, sa := range opts.EstablishedSAs {
@@ -108,7 +110,7 @@ func PlanTransportLinks(ctx context.Context, ns *zone.NetworkState, local zone.Z
 				plan.skip(group.ID, peer, SkipLifecycleCleanup, detail)
 				continue
 			}
-			specs, ok, skip, nextIndex, err := planPeerLink(ctx, ns, local, peer, group, connectRules, denyRules, selectedPeers, linkIndex, now, opts)
+			specs, ok, skip, nextIndex, err := planPeerLink(ctx, ns, local, peer, localRecords, localRecordsErr, group, connectRules, denyRules, selectedPeers, linkIndex, now, opts, &plan)
 			if err != nil {
 				plan.skip(group.ID, peer, SkipPlannerError, err.Error())
 				continue
@@ -145,7 +147,7 @@ func PlanTransportLinks(ctx context.Context, ns *zone.NetworkState, local zone.Z
 	return plan, nil
 }
 
-func planPeerLink(ctx context.Context, ns *zone.NetworkState, local, peer zone.ZonePath, group LinkGroupSpec, connectRules, denyRules []MeshPolicyRule, selectedPeers, linkIndex int, now time.Time, opts LinkPlannerOptions) ([]TransportLinkSpec, bool, PlanSkip, int, error) {
+func planPeerLink(ctx context.Context, ns *zone.NetworkState, local, peer zone.ZonePath, localRecords *NodeRecords, localRecordsErr error, group LinkGroupSpec, connectRules, denyRules []MeshPolicyRule, selectedPeers, linkIndex int, now time.Time, opts LinkPlannerOptions, plan *LinkPlan) ([]TransportLinkSpec, bool, PlanSkip, int, error) {
 	records, err := ExtractNodeRecords(ns, peer, now)
 	if err != nil {
 		return nil, false, PlanSkip{GroupID: group.ID, Peer: peer, Reason: SkipMissingRecords, Detail: err.Error()}, linkIndex, nil
@@ -158,6 +160,7 @@ func planPeerLink(ctx context.Context, ns *zone.NetworkState, local, peer zone.Z
 		return nil, false, PlanSkip{}, linkIndex, err
 	}
 	if !ok {
+		plan.excludePolicyFamilies(local, peer, group.ID, nil)
 		return nil, false, skip, linkIndex, nil
 	}
 	group = effectiveGroup
@@ -166,12 +169,20 @@ func planPeerLink(ctx context.Context, ns *zone.NetworkState, local, peer zone.Z
 		return nil, false, PlanSkip{GroupID: group.ID, Peer: peer, Reason: SkipMissingOverlayIntent, Detail: group.ID}, linkIndex, nil
 	}
 	if len(intent.Connect) > 0 || len(intent.Deny) > 0 {
-		localRecords, err := ExtractNodeRecords(ns, local, now)
-		if err != nil {
-			return nil, false, PlanSkip{GroupID: group.ID, Peer: peer, Reason: SkipMissingRecords, Detail: "local policy identity: " + err.Error()}, linkIndex, nil
+		if localRecordsErr != nil {
+			return nil, false, PlanSkip{GroupID: group.ID, Peer: peer, Reason: SkipMissingRecords, Detail: "local policy identity: " + localRecordsErr.Error()}, linkIndex, nil
 		}
-		if err := intent.CheckPeerPolicy(local, localRecords); err != nil {
+		remoteFamily, err := intent.PeerPolicyFamily(local, localRecords)
+		if err != nil {
+			plan.excludePolicyFamilies(local, peer, group.ID, nil)
 			return nil, false, PlanSkip{GroupID: group.ID, Peer: peer, Reason: SkipRemotePolicy, Detail: err.Error()}, linkIndex, nil
+		}
+		if remoteFamily != "" {
+			if len(group.AllowedAddressFamilies) > 0 && !slices.Contains(group.AllowedAddressFamilies, remoteFamily) {
+				plan.excludePolicyFamilies(local, peer, group.ID, nil)
+				return nil, false, PlanSkip{GroupID: group.ID, Peer: peer, Reason: SkipUnsupportedFamily, Detail: fmt.Sprintf("local policy allows %v; remote policy requires %s", group.AllowedAddressFamilies, remoteFamily)}, linkIndex, nil
+			}
+			group.AllowedAddressFamilies = []string{remoteFamily}
 		}
 	}
 	if intent.Provider != "" && intent.Provider != group.Provider {
@@ -192,15 +203,40 @@ func planPeerLink(ctx context.Context, ns *zone.NetworkState, local, peer zone.Z
 	override := group.peerOverride(peer)
 	localRole := override.Role
 	if localRole == "" {
-		localRole = localRoleFromState(ns, local, now)
+		localRole = RoleBoth
+		if localRecords != nil && localRecords.Profile != nil {
+			localRole = localRecords.Profile.Role
+		}
 	}
 	remoteRole := firstNonEmptyString(intent.PeerRoles[local], records.Profile.Role)
 	role := InitiatorRoleForPeer(local, peer, localRole, remoteRole)
 	if role == "" && !canLoadResponder(localRole) {
 		return nil, false, PlanSkip{GroupID: group.ID, Peer: peer, Reason: SkipRoleMismatch, Detail: fmt.Sprintf("local=%s remote=%s", localRole, remoteRole)}, linkIndex, nil
 	}
-	if role != "" && len(override.Endpoints) == 0 && !familiesOverlap(records.Profile.AddressFamilies, recordFamilies(records.Addresses)) {
-		return nil, false, PlanSkip{GroupID: group.ID, Peer: peer, Reason: SkipUnsupportedFamily}, linkIndex, nil
+	if len(group.AllowedAddressFamilies) > 0 {
+		var common []string
+		for _, family := range group.AllowedAddressFamilies {
+			if slices.Contains(records.Profile.AddressFamilies, family) &&
+				(localRecords == nil || localRecords.Profile == nil || slices.Contains(localRecords.Profile.AddressFamilies, family)) {
+				common = append(common, family)
+			}
+		}
+		plan.excludePolicyFamilies(local, peer, group.ID, common)
+		if len(common) == 0 {
+			return nil, false, PlanSkip{GroupID: group.ID, Peer: peer, Reason: SkipUnsupportedFamily, Detail: "peer policy and advertised capabilities have no common address family"}, linkIndex, nil
+		}
+		group.AllowedAddressFamilies = common
+	}
+	if role != "" && len(override.Endpoints) == 0 {
+		addressFamilies := recordFamilies(records.Addresses)
+		if len(group.AllowedAddressFamilies) > 0 {
+			addressFamilies = slices.DeleteFunc(addressFamilies, func(family string) bool {
+				return !slices.Contains(group.AllowedAddressFamilies, family)
+			})
+		}
+		if !familiesOverlap(records.Profile.AddressFamilies, addressFamilies) {
+			return nil, false, PlanSkip{GroupID: group.ID, Peer: peer, Reason: SkipUnsupportedFamily}, linkIndex, nil
+		}
 	}
 
 	var contacts []ContactPoint
@@ -282,6 +318,9 @@ func planPeerLink(ctx context.Context, ns *zone.NetworkState, local, peer zone.Z
 			// group's allowed remote address sources.
 			families := responderPathFamilies(records, remoteRole, group.AddressSourceOrder, group.AllowedAddressFamilies)
 			if len(families) == 0 {
+				if len(group.AllowedAddressFamilies) > 0 {
+					return nil, false, PlanSkip{GroupID: group.ID, Peer: peer, Reason: SkipUnsupportedFamily, Detail: fmt.Sprintf("no responder path for %v", group.AllowedAddressFamilies)}, linkIndex, nil
+				}
 				families = []string{""}
 			}
 			for i, family := range families {
@@ -320,8 +359,8 @@ func planPeerLink(ctx context.Context, ns *zone.NetworkState, local, peer zone.Z
 		nextIndex = linkIndex + 1
 	}
 
-	localGeneration := localPortGeneration(ns, local, now)
-	localIKE := localIKEPortFromState(ns, local, now)
+	localGeneration := localPortGeneration(localRecords)
+	localIKE := localIKEPort(localRecords)
 	var mobike bool
 	switch {
 	case localRole == RoleOut && role == InitiatorRolePrimary:
@@ -358,6 +397,14 @@ func planPeerLink(ctx context.Context, ns *zone.NetworkState, local, peer zone.Z
 		}
 	}
 	specs = filterSpecsByOverlayIntent(specs, intent)
+	if len(group.AllowedAddressFamilies) > 0 && localRecords != nil {
+		if localIntent := localRecords.OverlayIntents[group.ID]; localIntent != nil {
+			specs = filterSpecsByOverlayIntent(specs, localIntent)
+			if len(specs) == 0 {
+				return nil, false, PlanSkip{GroupID: group.ID, Peer: peer, Reason: SkipOverlayIntentMismatch, Detail: fmt.Sprintf("local path_keys=%v; remote path_keys=%v", localIntent.PathKeys, intent.PathKeys)}, linkIndex, nil
+			}
+		}
+	}
 	if len(specs) == 0 {
 		return nil, false, PlanSkip{GroupID: group.ID, Peer: peer, Reason: SkipOverlayIntentMismatch, Detail: fmt.Sprintf("path_keys=%v", intent.PathKeys)}, linkIndex, nil
 	}
@@ -393,6 +440,9 @@ func newSpecForFamily(local, peer zone.ZonePath, group LinkGroupSpec, records *N
 	}
 	spec.LocalTunnelAddr = localAddr
 	spec.PeerTunnelAddr = peerAddr
+	if pathKey == DefaultPathKey && len(group.AllowedAddressFamilies) == 1 {
+		spec.UnderlayFamily = group.AllowedAddressFamilies[0]
+	}
 	return spec, nil
 }
 
@@ -464,43 +514,11 @@ func canLoadResponder(localRole string) bool {
 	return localRole == RoleIn || localRole == RoleBoth
 }
 
-func localRoleFromState(ns *zone.NetworkState, local zone.ZonePath, now time.Time) string {
-	if ns == nil || !local.Valid() {
-		return RoleBoth
-	}
-	records, err := ExtractNodeRecords(ns, local, now)
-	if err != nil {
-		return RoleBoth
-	}
-	if records.Profile != nil && records.Profile.Role != "" {
-		return records.Profile.Role
-	}
-	return RoleBoth
-}
-
-func localPortGeneration(ns *zone.NetworkState, local zone.ZonePath, now time.Time) uint64 {
-	if ns == nil || ns.Zones[local] == nil {
-		return 0
-	}
-	records, err := ExtractNodeRecords(ns, local, now)
-	if err != nil {
-		return 0
-	}
-	if records.Ports != nil && records.Ports.Current != nil {
+func localPortGeneration(records *NodeRecords) uint64 {
+	if records != nil && records.Ports != nil && records.Ports.Current != nil {
 		return records.Ports.Current.Generation
 	}
 	return 0
-}
-
-func localIKEPortFromState(ns *zone.NetworkState, local zone.ZonePath, now time.Time) uint16 {
-	if ns == nil || ns.Zones[local] == nil {
-		return 0
-	}
-	records, err := ExtractNodeRecords(ns, local, now)
-	if err != nil {
-		return 0
-	}
-	return localIKEPort(records)
 }
 
 func localIKEPort(records *NodeRecords) uint16 {
@@ -722,6 +740,28 @@ func overlayIntentTunnelAddressCompatible(group LinkGroupSpec, intent *OverlayIn
 
 func (p *LinkPlan) skip(groupID string, peer zone.ZonePath, reason, detail string) {
 	p.Skipped = append(p.Skipped, PlanSkip{GroupID: groupID, Peer: peer, Reason: reason, Detail: detail})
+}
+
+func (p *LinkPlan) excludePolicyFamilies(local, peer zone.ZonePath, groupID string, allowed []string) {
+	if slices.Contains(allowed, FamilyIPv4) && slices.Contains(allowed, FamilyIPv6) {
+		return
+	}
+	if p.PolicyExcludedLinks == nil {
+		p.PolicyExcludedLinks = make(map[zone.ZonePath]map[string]bool)
+	}
+	excluded := p.PolicyExcludedLinks[peer]
+	if excluded == nil {
+		excluded = make(map[string]bool)
+		p.PolicyExcludedLinks[peer] = excluded
+	}
+	for _, family := range []string{FamilyIPv4, FamilyIPv6} {
+		if !slices.Contains(allowed, family) {
+			excluded[StableLinkID(local, peer, groupID, "family:"+family)] = true
+		}
+	}
+	if len(allowed) == 0 {
+		excluded[StableLinkID(local, peer, groupID, DefaultPathKey)] = true
+	}
 }
 
 func recordFamilies(record *AddressRecord) []string {

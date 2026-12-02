@@ -73,8 +73,7 @@ type LinkGroupSpec struct {
 	DefaultPathMode    string
 	AddressSourceOrder []string
 	// AllowedAddressFamilies limits the underlay families selected for this
-	// group. It is populated from a matching local mesh policy rule rather than
-	// from a peer-advertised capability.
+	// group. The planner derives the effective limit from both peers' policies.
 	AllowedAddressFamilies []string
 	MaxPeers               int
 	MaxLinksPerPeer        int
@@ -118,6 +117,8 @@ type TransportLinkSpec struct {
 	// LocalAddress is the local underlay address used for the IKE endpoint.
 	// If empty, the IPsec daemon binds to any address.
 	LocalAddress string
+	// UnderlayFamily constrains a default path without changing its LinkID.
+	UnderlayFamily string `json:",omitempty"`
 	// LocalIKEPort is the local UDP port the IPsec daemon actually binds to
 	// for IKE. Leave zero when charon uses its default 500/4500 sockets.
 	// This is not the node's advertised entry port; advertised/range ports are

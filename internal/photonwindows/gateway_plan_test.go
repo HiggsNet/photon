@@ -49,6 +49,41 @@ func TestGatewayPlanHonorsAdvertisedPeerPolicyBeforeLeafPublication(t *testing.T
 	}
 }
 
+func TestGatewayPlanAppliesAdvertisedFamilyToContactsAndPendingDNS(t *testing.T) {
+	config, view, now, put := gatewayPlanFixture(t)
+	peer := config.Gateway.AllowedZones[0]
+	records, err := ipsec.ExtractNodeRecords(view.State.Network, peer, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records.Profile.AddressFamilies = []string{ipsec.FamilyIPv4, ipsec.FamilyIPv6}
+	records.Addresses.Addresses[0].Family = ""
+	records.Addresses.Addresses[0].Families = records.Profile.AddressFamilies
+	put(peer, ipsec.RecordKeyProfile, ipsec.RecordTypeProfile, records.Profile)
+	put(peer, ipsec.RecordKeyAddresses, ipsec.RecordTypeAddresses, records.Addresses)
+	resolver := gatewayResolvedHosts{"gateway.example": {{IP: net.ParseIP("192.0.2.4")}, {IP: net.ParseIP("2001:db8::4")}}}
+	before := planGatewayForFamily(t.Context(), config, view, now, resolver, nil, ipsec.FamilyIPv6)
+	if before.Selected == nil {
+		t.Fatalf("missing initial IPv6 target: %+v", before)
+	}
+
+	intent := records.OverlayIntents[config.Overlay.ID]
+	intent.Connect = []string{"strongswan://windows.catofes.?family=ipv4", "strongswan://*.?family=ipv6"}
+	put(peer, ipsec.OverlayIntentRecordKey(config.Overlay.ID), ipsec.RecordTypeOverlayIntent, intent)
+	plan := planGateway(t.Context(), config, view, now, resolver)
+	if len(plan.Targets) != 1 || len(plan.Candidates) != 1 || len(plan.Candidates[0].Contacts) != 1 ||
+		plan.Targets[0].Contact.Family != ipsec.FamilyIPv4 {
+		t.Fatalf("expected only IPv4 target: %+v", plan)
+	}
+	waiting := planGateway(t.Context(), config, view, now, gatewayResolvedHosts{})
+	if len(waiting.Candidates) != 1 || !slices.Equal(waiting.Candidates[0].WaitingDNSFamilies, []string{ipsec.FamilyIPv4}) {
+		t.Fatalf("expected only IPv4 pending DNS: %+v", waiting)
+	}
+	if checked := revalidateEstablishedGateway(config, view, before.Selected, now, nil); checked.Selected != nil {
+		t.Fatalf("previously selected IPv6 target still allowed: %+v", checked)
+	}
+}
+
 func gatewayPlanFixture(t testing.TB) (*Config, corestate.View, time.Time, func(zone.ZonePath, string, string, any)) {
 	t.Helper()
 	network, _, private := signedNetwork(t)

@@ -2,12 +2,128 @@ package ipsec
 
 import (
 	"context"
-	"github.com/HiggsNet/photon/pkg/core/zone"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/HiggsNet/photon/pkg/core/zone"
 )
+
+func TestPlanTransportLinksAgreesOnAdvertisedPolicyFamilies(t *testing.T) {
+	const child, more zone.ZonePath = "child.catofes.", "more.catofes."
+	const v4, v6 = "family:ipv4", "family:ipv6"
+	for _, tc := range []struct {
+		name                 string
+		childRules           []string
+		moreRules            []string
+		mode                 string
+		childKeys            []string
+		wantPaths            []string
+		wantSkip, remoteAddr string
+	}{
+		{name: "legacy", wantPaths: []string{v4, v6}},
+		{name: "dual", childRules: []string{"strongswan://*.?family=dual"}, wantPaths: []string{v4, v6}},
+		{name: "outbound rule", childRules: []string{"strongswan://*.?family=ipv4"}, wantPaths: []string{v4}, remoteAddr: "0.0.0.0/0"},
+		{
+			name: "first matching outbound rule",
+			childRules: []string{
+				"strongswan://other.catofes.?family=ipv4",
+				"strongswan://more.catofes.?family=ipv6",
+				"strongswan://*.?family=ipv4",
+			},
+			wantPaths: []string{v6}, remoteAddr: "::/0",
+		},
+		{name: "inbound rule", moreRules: []string{"strongswan://*.?family=ipv6"}, wantPaths: []string{v6}},
+		{
+			name:       "conflicting rules",
+			childRules: []string{"strongswan://*.?family=ipv4"},
+			moreRules:  []string{"strongswan://*.?family=ipv6"},
+			wantSkip:   SkipUnsupportedFamily,
+		},
+		{
+			name:       "conflicting path key",
+			childRules: []string{"strongswan://*.?family=ipv4"},
+			childKeys:  []string{v6},
+			wantSkip:   SkipOverlayIntentMismatch,
+		},
+		{
+			name:       "exhaustive",
+			childRules: []string{"strongswan://*.?family=ipv4"},
+			mode:       PathModeExhaustive,
+			wantPaths:  []string{DefaultPathKey},
+			remoteAddr: "0.0.0.0/0",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Unix(1717171717, 0)
+			ns := zone.NewNetworkState()
+			childGroup := LinkGroupSpec{ID: "ipsec-main", DefaultPathMode: tc.mode, ConnectRules: tc.childRules}
+			moreGroup := LinkGroupSpec{ID: "ipsec-main", DefaultPathMode: tc.mode, ConnectRules: tc.moreRules}
+			moreAddresses := []AddressAdvertisement{
+				{ID: "more-v4", Source: SourceManualAddress, Address: "198.51.100.20"},
+				{ID: "more-v6", Source: SourceManualAddress, Address: "2001:db8::20"},
+			}
+			publish := func(path zone.ZonePath, role string, group LinkGroupSpec, addresses []AddressAdvertisement) {
+				addIPsecNode(t, ns, path, role, addresses, now)
+				profile := BuildProfileRecord(path, "fp-"+string(path), role, []LinkGroupSpec{group}, AddressRecord{Addresses: addresses})
+				ns.Zones[path].Records[RecordKeyProfile] = record(t, path, RecordKeyProfile, RecordTypeProfile, profile)
+				intent := BuildOverlayIntentRecords([]LinkGroupSpec{group}, profile.AddressFamilies, nil, now)[0]
+				if path == child && len(tc.childKeys) != 0 {
+					intent.PathKeys = tc.childKeys
+				}
+				key := OverlayIntentRecordKey(group.ID)
+				ns.Zones[path].Records[key] = record(t, path, key, RecordTypeOverlayIntent, intent)
+			}
+			publish(child, RoleOut, childGroup, nil)
+			publish(more, RoleIn, moreGroup, moreAddresses)
+			plan := func(local, peer zone.ZonePath, group LinkGroupSpec) []TransportLinkSpec {
+				result, err := PlanTransportLinks(t.Context(), ns, local, []LinkGroupSpec{group}, LinkPlannerOptions{Now: now})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var paths []string
+				for _, spec := range result.Desired {
+					paths = append(paths, spec.PathKey)
+				}
+				if !slices.Equal(paths, tc.wantPaths) || (tc.wantSkip != "" && !hasSkip(result.Skipped, peer, tc.wantSkip)) {
+					t.Fatalf("%s has paths %v and skips %+v, want %v and skip %q", local, paths, result.Skipped, tc.wantPaths, tc.wantSkip)
+				}
+				if len(tc.wantPaths) == 1 && tc.wantPaths[0] != DefaultPathKey {
+					for _, path := range []string{v4, v6} {
+						excluded := result.PolicyExcludedLinks[peer][StableLinkID(local, peer, group.ID, path)]
+						if excluded != (path != tc.wantPaths[0]) {
+							t.Fatalf("%s excluded paths = %v, want only %q allowed", local, result.PolicyExcludedLinks, tc.wantPaths[0])
+						}
+					}
+				}
+				return result.Desired
+			}
+			outbound := plan(child, more, childGroup)
+			inbound := plan(more, child, moreGroup)
+			for i, spec := range inbound {
+				if spec.InitiatorRole != "" || len(spec.ContactPoints) != 0 ||
+					outbound[i].InitiatorRole != InitiatorRolePrimary || outbound[i].LinkID != spec.LinkID {
+					t.Fatalf("mismatched link: outbound=%+v inbound=%+v", outbound[i], spec)
+				}
+				if tc.remoteAddr != "" {
+					conn, err := BuildStrongSwanConnection(spec)
+					if err != nil || !slices.Equal(conn["remote_addrs"].([]string), []string{tc.remoteAddr}) {
+						t.Fatalf("responder configuration = %v, err = %v, want remote %s", conn, err, tc.remoteAddr)
+					}
+				}
+				if tc.mode == PathModeExhaustive {
+					for _, point := range outbound[i].ContactPoints {
+						if point.Family != FamilyIPv4 {
+							t.Fatalf("unexpected outbound contact: %+v", point)
+						}
+					}
+				}
+			}
+		})
+	}
+}
 
 func TestPlanTransportLinksHonorsRemotePolicyUpdates(t *testing.T) {
 	now := time.Unix(1717171717, 0)
