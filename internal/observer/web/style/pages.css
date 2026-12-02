@@ -175,7 +175,6 @@
     overflow: auto;
     overflow-anchor: none;
     overscroll-behavior: contain;
-    scrollbar-width: thin;
     scrollbar-gutter: stable;
 }
 .inspector-detail > .detail-panel { margin-right: var(--sp-1); }
@@ -207,7 +206,6 @@
     font-weight: 600;
     white-space: nowrap;
     overflow-y: hidden;
-    scrollbar-width: thin;
     scrollbar-gutter: stable;
 }
 .directory-number { white-space: nowrap; font-variant-numeric: tabular-nums; }

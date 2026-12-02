@@ -12,6 +12,7 @@
     --text-1: #9aa4b2;          /* secondary text */
     --text-2: #6b7482;          /* dimmed text */
     --accent: #5b8def;
+    --scrollbar-thumb: var(--text-2);
     /* Semantic state colors (shared by badge / dot / banner) */
     --ok: #3fb96f;
     --warn: #d9a13b;

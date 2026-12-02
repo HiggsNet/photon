@@ -3,6 +3,19 @@
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
+@media (forced-colors: none) {
+    @supports (scrollbar-color: auto) {
+        :root { scrollbar-color: var(--scrollbar-thumb) transparent; }
+        * { scrollbar-width: thin; }
+    }
+
+    @supports not (scrollbar-color: auto) {
+        ::-webkit-scrollbar { width: var(--sp-2); height: var(--sp-2); }
+        ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: var(--radius); }
+    }
+}
+
 body {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     background: var(--bg-0);
@@ -357,23 +370,31 @@ details.record-details h3 {
     #sidebar {
         width: 100%;
         flex-direction: row;
+        flex-wrap: wrap;
         align-items: center;
+        justify-content: space-between;
         padding: 0 var(--sp-3);
-        overflow-x: auto;
         border-right: none;
         border-bottom: 1px solid var(--border);
     }
-    .logo { border-bottom: none; padding: var(--sp-3) var(--sp-4); white-space: nowrap; }
-    #sidebar ul { display: flex; flex: 1; align-items: center; padding: 0; }
+    .logo { border-bottom: none; padding: var(--sp-2) var(--sp-1); }
+    #sidebar ul {
+        order: 1;
+        flex: 0 0 100%;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        padding: 0;
+    }
     .nav-group { display: none; }
     #sidebar li a {
-        padding: var(--sp-3) var(--sp-3);
+        padding: var(--sp-2) var(--sp-3);
         border-left: none;
         border-bottom: 2px solid transparent;
         white-space: nowrap;
     }
     #sidebar li a.active { border-left: none; border-bottom-color: var(--accent); }
-    #connection-status { border-top: none; white-space: nowrap; }
+    #connection-status { border-top: none; padding: var(--sp-2) var(--sp-1); white-space: nowrap; }
     #content { padding: var(--sp-4); }
     .entity-meta { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
 }
