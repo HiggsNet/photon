@@ -133,6 +133,9 @@ func (s *tcpSession) run(ctx context.Context, serve chan struct{}, respond func(
 		}
 	}()
 	for {
+		if s.protocol == gossip.ObjectPullBootstrapALPN {
+			_ = s.conn.SetReadDeadline(time.Now().Add(3 * gossip.ObjectPullBudget))
+		}
 		frame, err := gossip.ReadObjectPullFrame(s.conn)
 		if err != nil {
 			// Decode errors are protocol failures. EOF and socket errors can

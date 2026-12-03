@@ -89,6 +89,7 @@ func (*CatalogPageReceivedEvent) SyncEventMarker() {}
 
 type CatalogPageTimeoutEvent struct {
 	PeerID string
+	Err    error
 }
 
 func (*CatalogPageTimeoutEvent) SyncEventMarker() {}
@@ -428,7 +429,10 @@ func (s *SyncSession) onCatalogPageTimeout(e *CatalogPageTimeoutEvent) ([]SyncAc
 		return nil, nil
 	}
 	s.State = SyncSessionFailed
-	s.lastError = errors.New("catalog page timeout")
+	s.lastError = e.Err
+	if s.lastError == nil {
+		s.lastError = errors.New("catalog page timeout")
+	}
 	return nil, nil
 }
 

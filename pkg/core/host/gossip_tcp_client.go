@@ -28,10 +28,13 @@ type tcpExchangeResult struct {
 	unreachable bool
 }
 
-func (transport *Transport) exchangeTCP(ctx context.Context, peer string, request *gossip.ObjectPullRequest) (*gossip.ObjectPullResponse, tcpExchangeResult, error) {
+func (transport *Transport) exchangeTCP(ctx context.Context, peer string, request *gossip.ObjectPullRequest, bootstrap *tcpSession) (*gossip.ObjectPullResponse, tcpExchangeResult, error) {
 	transport.mu.RLock()
 	tcp, client := transport.tcp, transport.short
 	transport.mu.RUnlock()
+	if bootstrap != nil {
+		return tcp.exchangeBootstrap(ctx, bootstrap, request)
+	}
 	if request.Type == gossip.ObjectPullCatalogPage {
 		reply, addr, path, err := tcp.exchangeLong(ctx, peer, request, len(request.Cursor)+32)
 		return reply, tcpExchangeResult{addr: addr, path: path}, err

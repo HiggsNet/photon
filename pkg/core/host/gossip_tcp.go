@@ -12,7 +12,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/HiggsNet/photon/pkg/core/gossip"
@@ -83,9 +85,12 @@ type tcpTransport struct {
 	certificate tls.Certificate
 	local       string
 	key         ed25519.PublicKey
+	rootKey     ed25519.PublicKey
+	pending     atomic.Bool
 	dial        TCPDial
 	handshakes  chan struct{}
 	responses   chan struct{}
+	bootstraps  chan struct{}
 	quotas      *gossip.PeerQuotas
 
 	mu        sync.Mutex
@@ -168,9 +173,12 @@ func (p *tcpTransport) configurePersistentConnections(dial TCPDial, peerID strin
 		return err
 	}
 	p.local, p.key, p.certificate = peerID, key.Public().(ed25519.PublicKey), cert
+	p.rootKey = append(ed25519.PublicKey(nil), view.State.TrustedRootPublicKey...)
+	p.pending.Store(len(p.rootKey) == ed25519.PublicKeySize && gossip.AutoJoinPending(view.State))
 	p.dial = dial
 	p.handshakes = make(chan struct{}, DefaultGossipObjectPullServerConnections)
 	p.responses = make(chan struct{}, DefaultGossipObjectPullServerConnections)
+	p.bootstraps = make(chan struct{}, DefaultGossipObjectPullServerConnections)
 	p.quotas = gossip.NewPeerQuotas(gossip.QuotaConfig{ObjectRate: 16, ObjectBurst: 16})
 	return nil
 }
@@ -187,9 +195,10 @@ func (p *tcpTransport) start(config TCPConfig) {
 	}
 }
 
-func makeGossipTCPCertificate(peer string, private ed25519.PrivateKey, now time.Time) (tls.Certificate, error) {
+func makeGossipTCPCertificate(peer string, private ed25519.PrivateKey, now time.Time, extensions ...pkix.Extension) (tls.Certificate, error) {
 	template := &x509.Certificate{Subject: pkix.Name{CommonName: peer},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(10, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature}
+		NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(10, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature,
+		ExtraExtensions: extensions}
 	encoded, err := x509.CreateCertificate(rand.Reader, template, template, private.Public(), private)
 	return tls.Certificate{Certificate: [][]byte{encoded}, PrivateKey: private}, err
 }
@@ -214,7 +223,11 @@ func (p *tcpTransport) authorize(peer string, public ed25519.PublicKey) error {
 	if err := photoncrypto.VerifyChain(network, path, now); err != nil {
 		return fmt.Errorf("%w: %s: %v", errTCPObjectPullAuthentication, path, err)
 	}
-	for _, key := range network.Zones[path].Authority.Keys {
+	return authorizeGossipTCPKey(path, network.Zones[path].Authority, public, now)
+}
+
+func authorizeGossipTCPKey(path zone.ZonePath, authority *zone.ZoneAuthority, public ed25519.PublicKey, now time.Time) error {
+	for _, key := range authority.Keys {
 		if bytes.Equal(key.Key, public) && (key.NotBefore == 0 || now.Unix() >= key.NotBefore) &&
 			(key.NotAfter == 0 || now.Unix() <= key.NotAfter) {
 			return nil
@@ -223,16 +236,17 @@ func (p *tcpTransport) authorize(peer string, public ed25519.PublicKey) error {
 	return fmt.Errorf("%w: %s key is not currently authorized", errTCPObjectPullAuthentication, path)
 }
 
-func (p *tcpTransport) secure(ctx context.Context, conn net.Conn, expected string) (*tls.Conn, string, error) {
+func (p *tcpTransport) secure(ctx context.Context, conn net.Conn, expected string, bootstrap bool) (*tls.Conn, string, error) {
 	var peer string
+	protocols := configuredGossipTCPProtocols(expected, bootstrap)
 	config := &tls.Config{
-		MinVersion: tls.VersionTLS13, NextProtos: []string{gossip.ObjectPullCatalogALPN, gossip.ObjectPullALPN},
+		MinVersion: tls.VersionTLS13, NextProtos: protocols,
 		Certificates: []tls.Certificate{p.certificate}, ClientAuth: tls.RequireAnyClientCert,
 		// TLS proves possession. The committed Photon trust chain authenticates the key.
 		InsecureSkipVerify: true,
 		VerifyConnection: func(state tls.ConnectionState) error {
-			if (state.NegotiatedProtocol != gossip.ObjectPullCatalogALPN && state.NegotiatedProtocol != gossip.ObjectPullALPN) ||
-				len(state.PeerCertificates) != 1 {
+			protocol := state.NegotiatedProtocol
+			if !slices.Contains(protocols, protocol) || len(state.PeerCertificates) != 1 {
 				return fmt.Errorf("%w: missing protocol or peer identity", errTCPObjectPullAuthentication)
 			}
 			cert := state.PeerCertificates[0]
@@ -241,12 +255,25 @@ func (p *tcpTransport) secure(ctx context.Context, conn net.Conn, expected strin
 			if !ok || peer == p.local || !zone.ZonePath(peer).Valid() || (expected != "" && peer != expected) {
 				return fmt.Errorf("%w: unexpected peer %q", errTCPObjectPullAuthentication, peer)
 			}
+			if bootstrap {
+				return p.authorizeBootstrapServer(peer, public, cert)
+			}
 			return p.authorize(peer, public)
 		},
 	}
 	secure := tls.Server(conn, config)
 	if expected != "" {
 		secure = tls.Client(conn, config)
+	} else {
+		// With no configured certificate Go calls GetCertificate even when
+		// the client has no DNS name to send in SNI.
+		config.Certificates = nil
+		config.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if slices.Contains(hello.SupportedProtos, gossip.ObjectPullBootstrapALPN) {
+				return p.bootstrapCertificate()
+			}
+			return &p.certificate, nil
+		}
 	}
 	if err := secure.HandshakeContext(ctx); err != nil {
 		if isGossipTCPNetworkFailure(err) {
@@ -257,7 +284,18 @@ func (p *tcpTransport) secure(ctx context.Context, conn net.Conn, expected strin
 	return secure, peer, nil
 }
 
-func (p *tcpTransport) connect(ctx context.Context, peer, addr string) (*tcpSession, error) {
+func configuredGossipTCPProtocols(expected string, bootstrap bool) []string {
+	if bootstrap {
+		return []string{gossip.ObjectPullBootstrapALPN}
+	}
+	protocols := []string{gossip.ObjectPullCatalogALPN, gossip.ObjectPullALPN}
+	if expected == "" {
+		protocols = append(protocols, gossip.ObjectPullBootstrapALPN)
+	}
+	return protocols
+}
+
+func (p *tcpTransport) connect(ctx context.Context, peer, addr string, bootstrap bool) (*tcpSession, error) {
 	conn, err := p.dial(ctx, addr)
 	if err != nil {
 		return nil, err
@@ -279,7 +317,7 @@ func (p *tcpTransport) connect(ctx context.Context, peer, addr string) (*tcpSess
 		}
 		return nil, fmt.Errorf("%w: TCP negotiation rejected: %s", errTCPObjectPullDisconnected, reply.Error)
 	}
-	secure, _, err := p.secure(ctx, conn, peer)
+	secure, _, err := p.secure(ctx, conn, peer, bootstrap)
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -306,7 +344,7 @@ func (p *tcpTransport) accept(ctx context.Context, conn net.Conn, handshakeDeadl
 		return
 	}
 	handshakeCtx, cancel := context.WithDeadline(ctx, handshakeDeadline)
-	secure, peer, err := p.secure(handshakeCtx, conn, "")
+	secure, peer, err := p.secure(handshakeCtx, conn, "", false)
 	cancel()
 	<-p.handshakes
 	if err != nil {
@@ -318,8 +356,19 @@ func (p *tcpTransport) accept(ctx context.Context, conn net.Conn, handshakeDeadl
 		p.log(slog.LevelDebug, "tcp_inbound_rejected", peer, "object_pull", errTCPObjectPullAuthentication, nil)
 		return
 	}
+	session := newTCPSession(secure, peer)
+	if session.protocol == gossip.ObjectPullBootstrapALPN {
+		select {
+		case p.bootstraps <- struct{}{}:
+			defer func() { <-p.bootstraps }()
+		default:
+			return
+		}
+		p.serveSession(session)
+		return
+	}
 	p.discover(peer)
-	p.run(newTCPSession(secure, peer), false)
+	p.run(session, false)
 }
 
 func (p *tcpTransport) run(session *tcpSession, outbound bool) {
@@ -342,8 +391,21 @@ func (p *tcpTransport) run(session *tcpSession, outbound bool) {
 		old.close(errTCPObjectPullDisconnected)
 	}
 
+	p.serveSession(session)
+	p.mu.Lock()
+	if *slot == session {
+		*slot = nil
+	}
+	p.mu.Unlock()
+}
+
+func (p *tcpTransport) serveSession(session *tcpSession) {
 	public := session.conn.ConnectionState().PeerCertificates[0].PublicKey.(ed25519.PublicKey)
 	session.run(p.ctx, p.responses, func(request *gossip.ObjectPullRequest) *gossip.ObjectPullResponse {
+		if session.protocol == gossip.ObjectPullBootstrapALPN && p.state.IsZoneRevoked(zone.ZonePath(p.local), p.now()) {
+			session.close(zone.ErrZoneRevoked)
+			return &gossip.ObjectPullResponse{Error: zone.ErrZoneRevoked.Error()}
+		}
 		if err := p.authorize(session.peer, public); err != nil {
 			session.close(err)
 			return &gossip.ObjectPullResponse{Error: err.Error()}
@@ -351,13 +413,8 @@ func (p *tcpTransport) run(session *tcpSession, outbound bool) {
 		if err := p.quotas.Allow(session.peer, 0, 1, time.Now()); err != nil {
 			return &gossip.ObjectPullResponse{Error: err.Error()}
 		}
-		return p.respond(request, session.protocol == gossip.ObjectPullCatalogALPN, p.now())
+		return p.respond(request, session.protocol != gossip.ObjectPullALPN, p.now())
 	})
-	p.mu.Lock()
-	if *slot == session {
-		*slot = nil
-	}
-	p.mu.Unlock()
 }
 
 func (p *tcpTransport) maintain(id string, peer *tcpPeer) {
@@ -386,7 +443,7 @@ func (p *tcpTransport) maintain(id string, peer *tcpPeer) {
 			peer.status = GossipTCPPath{State: "dialing"}
 			p.mu.Unlock()
 			var session *tcpSession
-			session, err = p.dialPeer(id)
+			session, err = p.dialPeer(p.ctx, id, false)
 			if session != nil {
 				p.run(session, true)
 				err = session.failure()
@@ -419,20 +476,20 @@ func (p *tcpTransport) maintain(id string, peer *tcpPeer) {
 	}
 }
 
-func (p *tcpTransport) dialPeer(peer string) (*tcpSession, error) {
+func (p *tcpTransport) dialPeer(ctx context.Context, peer string, bootstrap bool) (*tcpSession, error) {
 	now := p.now()
 	addresses := p.short.orderAddresses(peer, ResolveGossipObjectPullAddresses(p.discovery(peer), peer, now), now)
 	if len(addresses) == 0 {
 		return nil, fmt.Errorf("%w: no TCP dial address for %s", errTCPObjectPullDisconnected, peer)
 	}
-	ctx, cancel := context.WithTimeout(p.ctx, gossip.ObjectPullBudget)
+	ctx, cancel := context.WithTimeout(ctx, gossip.ObjectPullBudget)
 	defer cancel()
 	var err error
 	for i, addr := range addresses {
 		deadline, _ := ctx.Deadline()
 		attempt, stop := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(addresses)-i))
 		var session *tcpSession
-		session, err = p.connect(attempt, peer, addr)
+		session, err = p.connect(attempt, peer, addr, bootstrap)
 		stop()
 		if session != nil {
 			p.short.recordAddress(peer, addr, true)

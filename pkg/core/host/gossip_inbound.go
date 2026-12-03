@@ -42,7 +42,7 @@ func (driver *GossipDriver) handleGossipMessage(ctx context.Context, message *go
 		}
 		return nil, err
 	case gossip.MessageCatalogPage:
-		if round := driver.pulls().round(peerID); round != nil && round.catalog != nil {
+		if round := driver.pulls().round(peerID); round != nil && (round.catalog != nil || round.bootstrapOnly) {
 			return nil, nil
 		}
 		if message.CatalogPage != nil && driver.Gossip.Session(peerID) != nil {
@@ -85,7 +85,7 @@ func (driver *GossipDriver) respondGossipPing(ctx context.Context, message *goss
 		driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseSend, PeerID: peerID, Err: err})
 	}
 	remote := message.Ping.Summary
-	if remote == nil {
+	if remote == nil || driver.transport.tcpForRead().bootstrapPending() {
 		return nil, nil
 	}
 	session := driver.Gossip.Session(peerID)

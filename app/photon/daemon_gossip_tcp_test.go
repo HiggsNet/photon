@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"strings"
 	"sync/atomic"
@@ -13,6 +14,8 @@ import (
 	"github.com/HiggsNet/photon/pkg/core/gossip"
 	corehost "github.com/HiggsNet/photon/pkg/core/host"
 	corestate "github.com/HiggsNet/photon/pkg/core/state"
+	"github.com/HiggsNet/photon/pkg/core/zone"
+	photoncrypto "github.com/HiggsNet/photon/pkg/crypto"
 )
 
 func TestPersistentGossipPullBootstrapAndOneWayDial(t *testing.T) {
@@ -20,8 +23,20 @@ func TestPersistentGossipPullBootstrapAndOneWayDial(t *testing.T) {
 	defer cancel()
 	verifiedA, configA, verifiedB, configB := buildTestABVerifiedStates(t)
 	const catalogBudget = 180
-	// A has an identity key but has not committed its delegation.
-	delete(verifiedA.Network.Zones, verifiedA.ManagedZone)
+	// A knows only its own key, the root pin and the bootstrap address.
+	root := verifiedB.Network.Zones[zone.RootZone]
+	root.Authority = photoncrypto.ConfiguredRootAuthority(root.Authority.Keys[0].Key)
+	pending, err := corestate.NewPendingIdentity(verifiedA.ManagedZone, root.Authority.Keys[0].Key, verifiedA.IdentityPrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifiedA = pending.Verified
+	parent := verifiedA.ManagedZone.Parent()
+	grant, err := corestate.Snapshot(verifiedB.Network, parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(verifiedB.Network.Zones[parent].Delegations, verifiedA.ManagedZone)
 
 	listen := func(cfg *appConfig) (*gossip.UDPTransport, *catalogTestDatagram) {
 		t.Helper()
@@ -40,6 +55,8 @@ func TestPersistentGossipPullBootstrapAndOneWayDial(t *testing.T) {
 	}
 	transportA, guardA := listen(configA)
 	transportB, guardB := listen(configB)
+	guardA.blockCatalog.Store(true)
+	guardB.blockCatalog.Store(true)
 	configA.Bootstrap = []syncConfigPeer{{ID: configB.PeerID, Addr: configB.ListenAddr}}
 	transportA.AddPeer(configB.PeerID, transportB.LocalAddr())
 	transportB.AddPeer(configA.PeerID, transportA.LocalAddr())
@@ -50,13 +67,29 @@ func TestPersistentGossipPullBootstrapAndOneWayDial(t *testing.T) {
 	defer b.Close()
 	setTestGossipTransport(t, a, transportA)
 	setTestGossipTransport(t, b, transportB)
+	transportB.AddKnownPeerID(configA.PeerID)
 
 	if err := startGossipTCP(ctx, b); err != nil {
 		t.Fatal(err)
 	}
 	// Deliberately omit A's TCP listener. This models an outbound-only NAT host.
 	dials := make(chan net.Conn, 4)
+	short := &unavailableShortPull{}
+	a.objectPull = corehost.NewObjectPullDriver(corehost.TCPClientConfig{
+		Client: short, Discovery: a.gossipDriver.GossipPeerDiscoveryInput,
+	})
+	var dialCount atomic.Int32
 	if err := a.gossipDriver.StartTCP(ctx, corehost.TCPConfig{ObjectPull: a.objectPull, Dial: func(ctx context.Context, addr string) (net.Conn, error) {
+		if dialCount.Add(1) <= 2 {
+			// UDP RTT is local, but TLS takes longer than a UDP catalog-page timeout.
+			timer := time.NewTimer(2 * gossip.MinCatalogPageTimeout)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+		}
 		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 		if err == nil {
 			select {
@@ -76,7 +109,10 @@ func TestPersistentGossipPullBootstrapAndOneWayDial(t *testing.T) {
 		t.Helper()
 		for !ready() {
 			if err := pumpEventLoopSync(ctx, drivers, transports); err != nil {
-				t.Fatalf("%s: %v, A=%+v, B=%+v", label, err, a.gossipDriver.GossipTCPPeers(), b.gossipDriver.GossipTCPPeers())
+				checkpoint := a.State.Common.PeerCheckpoints([]string{configB.PeerID})[configB.PeerID]
+				t.Fatalf("%s: %v, PING=%d PONG=%d dials=%d last failure=%v, A=%+v, B=%+v", label, err,
+					guardA.pings.Load(), guardB.pongs.Load(), dialCount.Load(), checkpoint.LastFailure,
+					a.gossipDriver.GossipTCPPeers(), b.gossipDriver.GossipTCPPeers())
 			}
 		}
 	}
@@ -88,23 +124,50 @@ func TestPersistentGossipPullBootstrapAndOneWayDial(t *testing.T) {
 		t.Fatal("pending node dialed an authenticated transport")
 	default:
 	}
-
-	// An unmodified short-TCP client can still use the shared listener during auto-join.
-	shortPull := func() {
-		t.Helper()
-		reply, err := (photonlinux.GossipObjectPullClient{}).Exchange(ctx, configB.ListenAddr,
-			&gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "catofes."})
-		if err != nil || !reply.OK || reply.Snapshot == nil {
-			t.Fatalf("legacy pull: reply=%+v err=%v", reply, err)
-		}
-	}
-	shortPull()
 	if err := a.handleSyncTimerEvent(ctx, true); err != nil {
 		t.Fatal(err)
 	}
-	waitFor("bootstrap via existing protocol", func() bool {
-		return !gossip.AutoJoinPending(a.State.Common.ReadView().State)
+	waitFor("bootstrap rejects a peer whose delegation has not arrived", func() bool {
+		checkpoint := a.State.Common.PeerCheckpoints([]string{configB.PeerID})[configB.PeerID]
+		return checkpoint.LastFailure != nil && strings.Contains(checkpoint.LastFailure.Message, "auto-join")
 	})
+	if guardB.pongs.Load() == 0 || dialCount.Load() == 0 || !gossip.AutoJoinPending(a.State.Common.ReadView().State) || short.attempts.Load() != 0 {
+		t.Fatal("a reachable bootstrap without the grant must leave the client pending without trying short TCP")
+	}
+	if result, err := b.State.Common.ApplyRemoteBatch(ctx, "parent", []corestate.RemoteSnapshot{
+		{Snapshot: grant, Limits: corestate.DefaultSyncLimits()},
+	}, time.Now()); err != nil || !result.Committed {
+		t.Fatalf("installing signed delegation on bootstrap: result=%+v err=%v", result, err)
+	}
+
+	const bootstrapRecord = "bootstrap-test"
+	bootstrapValue := bytes.Repeat([]byte("b"), 64<<10)
+	if _, err := b.State.Common.ApplyLocalIntent(ctx, corestate.PutRecordIntent{
+		Zone: verifiedB.ManagedZone, Key: bootstrapRecord, Type: "policy.string", Value: bootstrapValue,
+	}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	page, err := gossip.CatalogPageForDigests(b.State.Common.ReadCatalog().Digests, "", catalogBudget, configB.PeerID)
+	if err != nil || page.NextCursor == "" {
+		t.Fatalf("expected the test catalog to need several pages: page=%+v err=%v", page, err)
+	}
+	if err := a.handleSyncTimerEvent(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("bootstrap through TLS catalog and snapshot pulls", func() bool {
+		state := a.State.Common.ReadView().State
+		bootstrap := state.Network.Zones[verifiedB.ManagedZone]
+		return !gossip.AutoJoinPending(state) && bootstrap != nil && bootstrap.Records[bootstrapRecord] != nil &&
+			bytes.Equal(bootstrap.Records[bootstrapRecord].Value, bootstrapValue)
+	})
+	stats := a.gossipDriver.Observability.Snapshots(time.Now())[configB.PeerID].ObjectPullStats
+	if stats == nil || stats.LastTransport != "tcp-long-bootstrap" || stats.LastBytes < len(bootstrapValue) {
+		t.Fatalf("bootstrap snapshot did not use the TLS connection: %+v", stats)
+	}
+	if short.attempts.Load() != 0 || guardA.catalogAttempts.Load() != 0 || guardA.pings.Load() == 0 || guardB.pongs.Load() == 0 {
+		t.Fatalf("unexpected auto-join traffic: short TCP=%d UDP catalog=%d PING=%d PONG=%d",
+			short.attempts.Load(), guardA.catalogAttempts.Load(), guardA.pings.Load(), guardB.pongs.Load())
+	}
 	nextDial := func() net.Conn {
 		t.Helper()
 		select {
@@ -121,18 +184,17 @@ func TestPersistentGossipPullBootstrapAndOneWayDial(t *testing.T) {
 		return pathsA.Outbound.State == "connected" && pathsA.Inbound.State == "disconnected" &&
 			pathsB.Inbound.State == "connected" && pathsB.Outbound.State != "connected"
 	}
+	_ = nextDial() // First attempt was rejected before the grant arrived.
+	_ = nextDial() // Bootstrap TLS belongs to the completed sync round.
 	initialConn := nextDial()
 	waitFor("single authenticated connection", connected)
-	shortPull()
+	waitFor("bootstrap sync rounds to drain", func() bool {
+		return !a.gossipDriver.Gossip.HasActiveSession(configB.PeerID) && !b.gossipDriver.Gossip.HasActiveSession(configA.PeerID)
+	})
+	guardB.catalogAttempts.Store(0)
 
 	// After bootstrap, drop any UDP catalog traffic while leaving PING/PONG
 	// available. Convergence must use TCP for both directory pages and objects.
-	page, err := gossip.CatalogPageForDigests(b.State.Common.ReadCatalog().Digests, "", catalogBudget, configB.PeerID)
-	if err != nil || page.NextCursor == "" {
-		t.Fatalf("expected the test catalog to need several pages: page=%+v err=%v", page, err)
-	}
-	guardA.blockCatalog.Store(true)
-	guardB.blockCatalog.Store(true)
 	put := func(d *Daemon, key, value string) {
 		t.Helper()
 		_, err := d.State.Common.ApplyLocalIntent(ctx, corestate.PutRecordIntent{
@@ -190,17 +252,32 @@ type catalogTestDatagram struct {
 	gossip.DatagramIO
 	blockCatalog    atomic.Bool
 	catalogAttempts atomic.Int32
+	pings           atomic.Int32
+	pongs           atomic.Int32
 }
 
 func (d *catalogTestDatagram) WriteDatagram(data []byte, addr *net.UDPAddr) (int, error) {
 	if d.blockCatalog.Load() {
-		if message, err := gossip.UnmarshalMessage(data); err == nil &&
-			(message.Type == gossip.MessageFetchCatalogPage || message.Type == gossip.MessageCatalogPage) {
-			d.catalogAttempts.Add(1)
-			return len(data), nil
+		if message, err := gossip.UnmarshalMessage(data); err == nil {
+			switch message.Type {
+			case gossip.MessageFetchCatalogPage, gossip.MessageCatalogPage:
+				d.catalogAttempts.Add(1)
+				return len(data), nil
+			case gossip.MessagePing:
+				d.pings.Add(1)
+			case gossip.MessagePong:
+				d.pongs.Add(1)
+			}
 		}
 	}
 	return d.DatagramIO.WriteDatagram(data, addr)
+}
+
+type unavailableShortPull struct{ attempts atomic.Int32 }
+
+func (client *unavailableShortPull) Exchange(context.Context, string, *gossip.ObjectPullRequest) (*gossip.ObjectPullResponse, error) {
+	client.attempts.Add(1)
+	return nil, errors.New("test disables short TCP")
 }
 
 func TestPersistentGossipPullKeepsBothDirectionsUntilRevocation(t *testing.T) {

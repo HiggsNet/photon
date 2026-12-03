@@ -36,12 +36,20 @@ type GossipObjectPullCompletion struct {
 }
 
 type objectPullRound struct {
-	session *gossip.SyncSession
-	ctx     context.Context
-	cancel  context.CancelFunc
-	mu      sync.Mutex // serializes admission with round cancellation
-	running int
-	catalog *catalogPullRequest // accessed only by the driver event loop
+	session       *gossip.SyncSession
+	ctx           context.Context
+	cancel        context.CancelFunc
+	mu            sync.Mutex // serializes admission with round cancellation
+	running       int
+	catalog       *catalogPullRequest // accessed only by the driver event loop
+	bootstrapOnly bool
+	bootstrap     *tcpSession // guarded by mu
+}
+
+func (round *objectPullRound) bootstrapConnection() *tcpSession {
+	round.mu.Lock()
+	defer round.mu.Unlock()
+	return round.bootstrap
 }
 
 func (round *objectPullRound) begin() bool {
@@ -97,7 +105,8 @@ func (pulls *ObjectPullDriver) submit(session *gossip.SyncSession, peerID string
 	round := pulls.rounds[peerID]
 	if round == nil {
 		ctx, cancel := context.WithCancel(pulls.ctx)
-		round = &objectPullRound{session: session, ctx: ctx, cancel: cancel}
+		round = &objectPullRound{session: session, ctx: ctx, cancel: cancel,
+			bootstrapOnly: job.catalog != nil && job.catalog.bootstrap}
 		pulls.rounds[peerID] = round
 	}
 	job.round = round
@@ -161,7 +170,7 @@ func (pulls *ObjectPullDriver) runWorker() {
 			}
 			var event GossipEvent
 			if job.catalog != nil {
-				event = GossipEvent{Value: pulls.pullCatalog(job.round.ctx, job.catalog), pullRound: job.round, tcpCatalog: job.catalog}
+				event = GossipEvent{Value: pulls.pullCatalog(job.round, job.catalog), pullRound: job.round, tcpCatalog: job.catalog}
 			} else {
 				event = pulls.pullObject(job)
 			}
@@ -179,7 +188,13 @@ func (pulls *ObjectPullDriver) pullObject(job objectPullJob) GossipEvent {
 	action, pullCtx := job.action, job.round.ctx
 	now := pulls.now()
 	pulls.observeAttempt(action.PeerID, action.Zone, now)
-	completion := pulls.PullObject(pullCtx, action)
+	bootstrap := job.round.bootstrapConnection()
+	completion := GossipObjectPullCompletion{PeerID: action.PeerID, Zone: action.Zone}
+	if job.round.bootstrapOnly && bootstrap == nil {
+		completion.Err = errTCPObjectPullDisconnected
+	} else {
+		completion = pulls.pullZone(pullCtx, action, bootstrap)
+	}
 	if pullCtx.Err() == nil {
 		pulls.observeResult(completion, pulls.now())
 	}

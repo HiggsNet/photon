@@ -465,10 +465,12 @@ func (driver *GossipDriver) handleGossipSessionEvent(ctx context.Context, event 
 		})
 	}
 	if session.Done() {
+		round := driver.pulls().round(peerID)
 		switch event.(type) {
 		case *gossip.RoundTimeoutEvent, *gossip.CatalogPageTimeoutEvent:
 			// TCP pull timeouts are not evidence against the UDP address.
-			if transport := driver.Transport().UDP(); transport != nil && session.State == gossip.SyncSessionFailed {
+			if transport := driver.Transport().UDP(); transport != nil && session.State == gossip.SyncSessionFailed &&
+				(round == nil || !round.bootstrapOnly) {
 				switch oldState {
 				case gossip.SyncSessionSummarySent:
 					transport.RecordAddrFailure(peerID, transport.LastPingAddr(peerID))

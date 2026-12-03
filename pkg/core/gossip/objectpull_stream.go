@@ -10,8 +10,9 @@ import (
 
 // ObjectPullALPN identifies the bidirectional protocol on the existing TCP listener.
 const (
-	ObjectPullALPN        = "photon-gossip-object-pull/2"
-	ObjectPullCatalogALPN = "photon-gossip-object-pull/2+catalog"
+	ObjectPullALPN          = "photon-gossip-object-pull/2"
+	ObjectPullCatalogALPN   = "photon-gossip-object-pull/2+catalog"
+	ObjectPullBootstrapALPN = "photon-gossip-object-pull/2+bootstrap"
 )
 
 const maxObjectPullFrame = (8 << 20) + 1024

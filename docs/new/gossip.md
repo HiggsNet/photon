@@ -369,7 +369,9 @@ Linux 和 Windows 从现有 Gossip 邻居地址簿找到 TCP 候选，无需额�
 
 新旧协议共用原 TCP 监听地址。拨号方用现有 object pull 格式发送 `stream-v2` 请求。旧版返回不支持该请求，客户端缓存结果并继续使用短 TCP。新版确认后在同一条 TCP 连接上建立 TLS 1.3，使用 ALPN `photon-gossip-object-pull/2`，并验证双方持有当前 Zone 授权的密钥。请求和响应用 ID 配对。双方支持目录分页时，TLS 优先协商 `photon-gossip-object-pull/2+catalog`，目录请求及响应随 Zone 快照复用长连接。PING/PONG 仍走 UDP，分页大小、游标和根摘要校验沿用现有规则。长连接不可用或对端只支持对象拉取时，目录分页继续用 UDP。UDP 报文及 Zone 快照格式保持兼容。
 
-未授权节点继续使用现有 bootstrap 流程。已提交自己的委派后才启动长连接。新旧版本混跑或回滚时继续使用旧传输。连接状态仅在内存，`photon debug peer <peer-id>` 查看连接方向、本地和远端地址、状态、重试和最近一次拉取使用的传输。
+auto-join 节点收到配置中 bootstrap 的 UDP `PONG` 后，通过 `photon-gossip-object-pull/2+bootstrap` 建立 TLS 会话。Bootstrap 用已同步的父 Zone 委派校验新节点的公钥，新节点用配置中的根公钥验证 bootstrap 证书携带的委派链。首次目录分页和 Zone 快照走同一条 TLS 连接。建连和分页分开计时，失败时本轮结束并退避。完成委派采纳后，节点开始建立常规双向会话。
+
+首次入网至少需要一个支持该协议、TCP 可达且已经收到新节点委派的 bootstrap。已有授权的节点继续使用兼容传输。常规连接状态仅在内存，`photon debug peer <peer-id>` 可查看连接方向、地址、状态、重试和最近一次拉取使用的传输。入网期间的 TCP 对象拉取显示为 `tcp-long-bootstrap`。
 
 ### 5.2 UDP Chunk Fallback（兜底路径）
 

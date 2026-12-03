@@ -82,6 +82,10 @@ func (pulls *ObjectPullDriver) stop() {
 }
 
 func (pulls *ObjectPullDriver) PullObject(ctx context.Context, action gossip.StartObjectPullAction) GossipObjectPullCompletion {
+	return pulls.pullZone(ctx, action, nil)
+}
+
+func (pulls *ObjectPullDriver) pullZone(ctx context.Context, action gossip.StartObjectPullAction, bootstrap *tcpSession) GossipObjectPullCompletion {
 	completion := GossipObjectPullCompletion{PeerID: action.PeerID, Zone: action.Zone}
 	if pulls == nil || pulls.transport == nil {
 		completion.Err = ErrObjectPullDriverRequired
@@ -93,7 +97,7 @@ func (pulls *ObjectPullDriver) PullObject(ctx context.Context, action gossip.Sta
 	ctx, cancel := context.WithTimeout(ctx, gossip.ObjectPullBudget)
 	defer cancel()
 	request := &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: action.Zone}
-	reply, result, err := pulls.transport.exchangeTCP(ctx, action.PeerID, request)
+	reply, result, err := pulls.transport.exchangeTCP(ctx, action.PeerID, request, bootstrap)
 	completion.Addr, completion.Transport, completion.Bytes = result.addr, result.path, result.bytes
 	completion.Unreachable = result.unreachable
 	if err == nil {

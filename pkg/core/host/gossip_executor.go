@@ -78,7 +78,15 @@ func (driver *GossipDriver) ExecuteGossipActions(
 		result.Events = applyResult.Events
 	}
 
+	bootstrapCatalog := false
 	for _, outbound := range plan.Outbound {
+		if outbound.Message.Type == gossip.MessageFetchCatalogPage && driver.bootstrapCatalogRound(outbound.PeerID) {
+			bootstrapCatalog = true
+			if err := driver.submitBootstrapCatalog(session, outbound); err != nil {
+				result.Events = append(result.Events, &gossip.CatalogPageTimeoutEvent{PeerID: outbound.PeerID, Err: err})
+			}
+			continue
+		}
 		if driver.submitGossipTCPCatalog(session, outbound, plan.Timers) {
 			continue
 		}
@@ -99,8 +107,23 @@ func (driver *GossipDriver) ExecuteGossipActions(
 		}
 	}
 	for _, timer := range plan.Timers {
+		if start, ok := timer.(gossip.StartTimerAction); bootstrapCatalog && ok &&
+			(start.Kind == gossip.TimerKindCatalogPage || start.Kind == gossip.TimerKindRound) {
+			continue
+		}
 		if _, err := driver.ApplyGossipTimerAction(timer); err != nil {
 			driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseTimer, PeerID: syncActionPeerID(timer), Err: err})
+		}
+	}
+	if bootstrapCatalog {
+		// The worker starts its page timeout after TLS is ready. The round
+		// also bounds queueing, dialing and that first exchange together.
+		_, err := driver.ApplyGossipTimerAction(gossip.StartTimerAction{
+			PeerID: peerID, Kind: gossip.TimerKindRound,
+			Deadline: driver.schedulerForRead().clock.Now().Add(3 * gossip.ObjectPullBudget),
+		})
+		if err != nil {
+			driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseTimer, PeerID: peerID, Err: err})
 		}
 	}
 	if err := driver.commitGossipEventCheckpoint(ctx, session, driver.schedulerForRead().clock.Now()); err != nil {
