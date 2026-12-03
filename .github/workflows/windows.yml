@@ -122,9 +122,10 @@ jobs:
             -Checksum dist/photon-windows-amd64.sha256 `
             -OutputDirectory portable
           foreach ($program in @('photon-windows', 'photon-windows-gui')) {
-            $version = & "./portable/$program.exe" version | Select-Object -First 1
-            if ($LASTEXITCODE -ne 0 -or $version -cne "$program $env:PACKAGE_VERSION") {
-              throw "Unexpected version from ${program}: $version"
+            $report = @(& "./portable/$program.exe" version)
+            $exitCode = $LASTEXITCODE
+            if ($exitCode -ne 0 -or $report.Count -eq 0 -or $report[0] -cne "$program $env:PACKAGE_VERSION") {
+              throw "Version check failed for $program (exit $exitCode): $($report -join ' | ')"
             }
           }
       - name: Run Windows native tests
