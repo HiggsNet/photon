@@ -17,26 +17,26 @@ import (
 	photoncrypto "github.com/HiggsNet/photon/pkg/crypto"
 )
 
-const maxBootstrapProof = 64 << 10
+const maxGossipTCPDelegationProof = 64 << 10
 
-var bootstrapProofOID = asn1.ObjectIdentifier{2, 25, 269938598, 1}
+var gossipTCPDelegationProofOID = asn1.ObjectIdentifier{2, 25, 269938598, 1}
 
 func (p *tcpTransport) bootstrapPending() bool {
 	if p == nil || !p.pending.Load() {
 		return false
 	}
-	if p.authorize(p.local, p.key) != nil {
+	if p.authorize(p.local, p.key, nil) != nil {
 		return true
 	}
 	p.pending.Store(false)
 	return false
 }
 
-func (p *tcpTransport) bootstrapCertificate() (*tls.Certificate, error) {
+func (p *tcpTransport) delegationCertificate(bootstrap bool) (*tls.Certificate, error) {
 	view := p.state.ReadPeerAuthorization(p.local)
 	path, now := zone.ZonePath(p.local), p.now()
 	if view == nil || view.Network == nil || view.Network.IsZoneRevoked(path, now) {
-		return nil, fmt.Errorf("%w: bootstrap server is not authorized", errTCPObjectPullAuthentication)
+		return nil, fmt.Errorf("%w: local Zone is not authorized", errTCPObjectPullAuthentication)
 	}
 	if err := photoncrypto.VerifyChain(view.Network, path, now); err != nil {
 		return nil, fmt.Errorf("%w: %v", errTCPObjectPullAuthentication, err)
@@ -46,21 +46,24 @@ func (p *tcpTransport) bootstrapCertificate() (*tls.Certificate, error) {
 	}
 	proof := make([]*zone.Delegation, 0)
 	for current := path; !current.IsRoot(); current = current.Parent() {
-		proof = append(proof, bootstrapDelegation(view.Network, current))
+		proof = append(proof, gossipTCPDelegation(view.Network, current))
 	}
 	encoded, err := json.Marshal(proof)
 	if err != nil {
 		return nil, err
 	}
-	if len(encoded) > maxBootstrapProof {
-		return nil, fmt.Errorf("%w: bootstrap delegation chain is too large", errTCPObjectPullAuthentication)
+	if len(encoded) > maxGossipTCPDelegationProof {
+		if bootstrap {
+			return nil, fmt.Errorf("%w: bootstrap delegation chain is too large", errTCPObjectPullAuthentication)
+		}
+		return &p.certificate, nil
 	}
 	private := p.certificate.PrivateKey.(ed25519.PrivateKey)
-	certificate, err := makeGossipTCPCertificate(p.local, private, time.Now(), pkix.Extension{Id: bootstrapProofOID, Value: encoded})
+	certificate, err := makeGossipTCPCertificate(p.local, private, time.Now(), pkix.Extension{Id: gossipTCPDelegationProofOID, Value: encoded})
 	return &certificate, err
 }
 
-func bootstrapDelegation(network *zone.NetworkState, path zone.ZonePath) *zone.Delegation {
+func gossipTCPDelegation(network *zone.NetworkState, path zone.ZonePath) *zone.Delegation {
 	if parent := network.Zones[path.Parent()]; parent != nil && parent.Delegations[path] != nil {
 		return parent.Delegations[path]
 	}
@@ -74,13 +77,66 @@ func bootstrapDelegation(network *zone.NetworkState, path zone.ZonePath) *zone.D
 	return nil
 }
 
-func (p *tcpTransport) authorizeBootstrapServer(peer string, public ed25519.PublicKey, certificate *x509.Certificate) error {
+func gossipTCPPeerProof(certificate *x509.Certificate, protocol string) []byte {
+	if protocol == gossip.ObjectPullBootstrapALPN {
+		// The bootstrap server checks the joining client's committed grant.
+		return nil
+	}
+	return gossipTCPCertificateProof(certificate)
+}
+
+func gossipTCPCertificateProof(certificate *x509.Certificate) []byte {
 	for _, extension := range certificate.Extensions {
-		if extension.Id.Equal(bootstrapProofOID) {
-			return p.verifyBootstrapProof(zone.ZonePath(peer), public, extension.Value)
+		if extension.Id.Equal(gossipTCPDelegationProofOID) {
+			return extension.Value
 		}
 	}
-	return fmt.Errorf("%w: bootstrap server did not provide a delegation chain", errTCPObjectPullAuthentication)
+	return nil
+}
+
+func decodeGossipTCPDelegationProof(path zone.ZonePath, encoded []byte) ([]*zone.Delegation, error) {
+	var proof []*zone.Delegation
+	if len(encoded) == 0 || len(encoded) > maxGossipTCPDelegationProof || json.Unmarshal(encoded, &proof) != nil || len(proof) != len(path.Ancestors())-1 {
+		return nil, fmt.Errorf("%w: invalid delegation chain for %s", errTCPObjectPullAuthentication, path)
+	}
+	for current, i := path, 0; !current.IsRoot(); current, i = current.Parent(), i+1 {
+		delegation := proof[i]
+		if delegation == nil || delegation.ZoneName != current || delegation.Authority.Zone != current {
+			return nil, fmt.Errorf("%w: missing delegation for %s", errTCPObjectPullAuthentication, current)
+		}
+	}
+	return proof, nil
+}
+
+func addGossipTCPDelegationProof(network *zone.NetworkState, path zone.ZonePath, encoded []byte) error {
+	proof, err := decodeGossipTCPDelegationProof(path, encoded)
+	if err != nil {
+		return err
+	}
+	for _, delegation := range proof {
+		current := delegation.ZoneName
+		state := network.Zones[current]
+		known := gossipTCPDelegation(network, current)
+		if (known != nil && !bytes.Equal(known.AuthorityHash, delegation.AuthorityHash)) ||
+			(state != nil && state.Authority != nil && !bytes.Equal(photoncrypto.AuthorityHash(state.Authority), delegation.AuthorityHash)) {
+			return fmt.Errorf("%w: delegation for %s conflicts with committed state", errTCPObjectPullAuthentication, current)
+		}
+		if state == nil {
+			state = &zone.ZoneState{Path: current}
+			network.Zones[current] = state
+		}
+		if state.Authority == nil {
+			state.Authority = &delegation.Authority
+		}
+		if known == nil {
+			state.ParentProof = []*zone.Delegation{delegation}
+		}
+	}
+	return nil
+}
+
+func (p *tcpTransport) authorizeBootstrapServer(peer string, public ed25519.PublicKey, certificate *x509.Certificate) error {
+	return p.verifyBootstrapProof(zone.ZonePath(peer), public, gossipTCPCertificateProof(certificate))
 }
 
 func (p *tcpTransport) verifyBootstrapProof(path zone.ZonePath, public ed25519.PublicKey, encoded []byte) error {
@@ -89,26 +145,22 @@ func (p *tcpTransport) verifyBootstrapProof(path zone.ZonePath, public ed25519.P
 	if len(p.rootKey) != ed25519.PublicKeySize || view == nil || view.Network == nil || view.Network.IsZoneRevoked(path, now) {
 		return fmt.Errorf("%w: bootstrap server %s has no trusted root or is revoked", errTCPObjectPullAuthentication, path)
 	}
-	var proof []*zone.Delegation
-	if len(encoded) > maxBootstrapProof || json.Unmarshal(encoded, &proof) != nil || len(proof) != len(path.Ancestors())-1 {
-		return fmt.Errorf("%w: invalid bootstrap delegation chain for %s", errTCPObjectPullAuthentication, path)
+	proof, err := decodeGossipTCPDelegationProof(path, encoded)
+	if err != nil {
+		return err
 	}
 	// Use only the configured root as the trust anchor. The proof is used
 	// for this connection and never written to the store by the handshake.
 	network := zone.NewNetworkState()
 	network.Zones[zone.RootZone] = zone.NewZoneState(zone.RootZone, photoncrypto.ConfiguredRootAuthority(p.rootKey))
-	current := path
 	for _, delegation := range proof {
-		if delegation == nil || delegation.ZoneName != current || delegation.Authority.Zone != current {
-			return fmt.Errorf("%w: missing bootstrap delegation for %s", errTCPObjectPullAuthentication, current)
-		}
-		if known := bootstrapDelegation(view.Network, current); known != nil &&
+		current := delegation.ZoneName
+		if known := gossipTCPDelegation(view.Network, current); known != nil &&
 			(delegation.AuthorityEpoch < known.AuthorityEpoch || (delegation.AuthorityEpoch == known.AuthorityEpoch &&
 				!bytes.Equal(delegation.AuthorityHash, known.AuthorityHash))) {
 			return fmt.Errorf("%w: bootstrap delegation for %s conflicts with committed state", errTCPObjectPullAuthentication, current)
 		}
 		network.Zones[current] = &zone.ZoneState{Path: current, Authority: &delegation.Authority, ParentProof: []*zone.Delegation{delegation}}
-		current = current.Parent()
 	}
 	if err := photoncrypto.VerifyChain(network, path, now); err != nil {
 		return fmt.Errorf("%w: %v", errTCPObjectPullAuthentication, err)

@@ -210,7 +210,7 @@ func makeGossipTCPCertificate(peer string, private ed25519.PrivateKey, now time.
 	return tls.Certificate{Certificate: [][]byte{encoded}, PrivateKey: private}, err
 }
 
-func (p *tcpTransport) authorize(peer string, public ed25519.PublicKey) error {
+func (p *tcpTransport) authorize(peer string, public ed25519.PublicKey, proof []byte) error {
 	now := p.now()
 	view := p.state.ReadPeerAuthorization(peer)
 	path := zone.ZonePath(peer)
@@ -227,8 +227,16 @@ func (p *tcpTransport) authorize(peer string, public ed25519.PublicKey) error {
 			}
 		}
 	}
-	if err := photoncrypto.VerifyChain(network, path, now); err != nil {
-		return fmt.Errorf("%w: %s: %v", errTCPObjectPullAuthentication, path, err)
+	err := photoncrypto.VerifyChain(network, path, now)
+	if len(proof) != 0 && errors.As(err, new(photoncrypto.VerificationPendingError)) {
+		// Complete the detached view for authentication while retaining local
+		// authorities and revocations. Gossip still applies snapshots normally.
+		if err = addGossipTCPDelegationProof(network, path, proof); err == nil {
+			err = photoncrypto.VerifyChain(network, path, now)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %s: %w", errTCPObjectPullAuthentication, path, err)
 	}
 	return authorizeGossipTCPKey(path, network.Zones[path].Authority, public, now)
 }
@@ -248,8 +256,8 @@ func (p *tcpTransport) secure(ctx context.Context, conn net.Conn, expected strin
 	protocols := configuredGossipTCPProtocols(expected, bootstrap)
 	config := &tls.Config{
 		MinVersion: tls.VersionTLS13, NextProtos: protocols,
-		Certificates: []tls.Certificate{p.certificate}, ClientAuth: tls.RequireAnyClientCert,
-		// TLS proves possession. The committed Photon trust chain authenticates the key.
+		ClientAuth: tls.RequireAnyClientCert,
+		// TLS proves possession. Photon verifies the key against the trusted Zone chain.
 		InsecureSkipVerify: true,
 		VerifyConnection: func(state tls.ConnectionState) error {
 			protocol := state.NegotiatedProtocol
@@ -265,21 +273,21 @@ func (p *tcpTransport) secure(ctx context.Context, conn net.Conn, expected strin
 			if bootstrap {
 				return p.authorizeBootstrapServer(peer, public, cert)
 			}
-			return p.authorize(peer, public)
+			return p.authorize(peer, public, gossipTCPPeerProof(cert, protocol))
 		},
 	}
 	secure := tls.Server(conn, config)
 	if expected != "" {
+		config.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			if bootstrap {
+				return &p.certificate, nil
+			}
+			return p.delegationCertificate(false)
+		}
 		secure = tls.Client(conn, config)
 	} else {
-		// With no configured certificate Go calls GetCertificate even when
-		// the client has no DNS name to send in SNI.
-		config.Certificates = nil
 		config.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			if slices.Contains(hello.SupportedProtos, gossip.ObjectPullBootstrapALPN) {
-				return p.bootstrapCertificate()
-			}
-			return &p.certificate, nil
+			return p.delegationCertificate(slices.Contains(hello.SupportedProtos, gossip.ObjectPullBootstrapALPN))
 		}
 	}
 	if err := secure.HandshakeContext(ctx); err != nil {
@@ -342,7 +350,7 @@ func (p *tcpTransport) accept(ctx context.Context, conn net.Conn, handshakeDeadl
 		return
 	}
 	_ = conn.SetDeadline(handshakeDeadline)
-	if p.authorize(p.local, p.key) != nil {
+	if p.authorize(p.local, p.key, nil) != nil {
 		<-p.handshakes
 		_ = gossip.WriteObjectPullResponse(conn, &gossip.ObjectPullResponse{Error: "waiting for local Zone authorization"})
 		return
@@ -408,13 +416,15 @@ func (p *tcpTransport) run(session *tcpSession, outbound bool) {
 }
 
 func (p *tcpTransport) serveSession(session *tcpSession) {
-	public := session.conn.ConnectionState().PeerCertificates[0].PublicKey.(ed25519.PublicKey)
+	cert := session.conn.ConnectionState().PeerCertificates[0]
+	public := cert.PublicKey.(ed25519.PublicKey)
+	proof := gossipTCPPeerProof(cert, session.protocol)
 	session.run(p.ctx, p.responses, func(request *gossip.ObjectPullRequest) *gossip.ObjectPullResponse {
 		if session.protocol == gossip.ObjectPullBootstrapALPN && p.state.IsZoneRevoked(zone.ZonePath(p.local), p.now()) {
 			session.close(zone.ErrZoneRevoked)
 			return &gossip.ObjectPullResponse{Error: zone.ErrZoneRevoked.Error()}
 		}
-		if err := p.authorize(session.peer, public); err != nil {
+		if err := p.authorize(session.peer, public, proof); err != nil {
 			session.close(err)
 			return &gossip.ObjectPullResponse{Error: err.Error()}
 		}
@@ -444,7 +454,7 @@ func (p *tcpTransport) maintain(id string, peer *tcpPeer) {
 		case p.state.IsZoneRevoked(zone.ZonePath(id), p.now()):
 			status = "peer_revoked"
 			err = zone.ErrZoneRevoked
-		case p.authorize(p.local, p.key) != nil:
+		case p.authorize(p.local, p.key, nil) != nil:
 			status = "waiting_for_local_authorization"
 		default:
 			p.mu.Lock()
@@ -518,8 +528,8 @@ func (p *tcpTransport) exchangeLong(ctx context.Context, peerID string, request 
 		}
 		address = session.conn.RemoteAddr().String()
 		transport = [2]string{"tcp-long-outbound", "tcp-long-inbound"}[i]
-		public := session.conn.ConnectionState().PeerCertificates[0].PublicKey.(ed25519.PublicKey)
-		if err = p.authorize(peerID, public); err != nil {
+		cert := session.conn.ConnectionState().PeerCertificates[0]
+		if err = p.authorize(peerID, cert.PublicKey.(ed25519.PublicKey), gossipTCPPeerProof(cert, session.protocol)); err != nil {
 			session.close(err)
 			return
 		}

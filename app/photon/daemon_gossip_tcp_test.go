@@ -277,15 +277,23 @@ func (client *unavailableShortPull) Exchange(context.Context, string, *gossip.Ob
 	return nil, errors.New("test disables short TCP")
 }
 
-func TestPersistentGossipPullKeepsBothDirectionsUntilRevocation(t *testing.T) {
+func TestPersistentGossipPullAuthenticatesColdPeersUntilRevocation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
 	owners, parentKey, _, keyB := buildPeerStateTestOwners(t)
-	verifiedA := owners.verified
-	verifiedBValue := *verifiedA
+	verifiedAValue, verifiedBValue := *owners.verified, *owners.verified
 	verifiedBValue.ManagedZone, verifiedBValue.IdentityPrivateKey = "node-b.catofes.", keyB
+	verifiedAValue.Network = zone.CloneNetworkState(owners.verified.Network)
+	verifiedBValue.Network = zone.CloneNetworkState(owners.verified.Network)
+	for _, pair := range []struct {
+		local *corestate.VerifiedState
+		peer  zone.ZonePath
+	}{{&verifiedAValue, verifiedBValue.ManagedZone}, {&verifiedBValue, verifiedAValue.ManagedZone}} {
+		delete(pair.local.Network.Zones, pair.peer)
+		delete(pair.local.Network.Zones[pair.peer.Parent()].Delegations, pair.peer)
+	}
 	configA, configB := defaultAppConfig(), defaultAppConfig()
-	configA.PeerID, configA.ListenAddr = verifiedA.ManagedZone.String(), "127.0.0.1:0"
+	configA.PeerID, configA.ListenAddr = verifiedAValue.ManagedZone.String(), "127.0.0.1:0"
 	configB.PeerID, configB.ListenAddr = verifiedBValue.ManagedZone.String(), "127.0.0.1:0"
 	transportA, err := listenTestGossipTransport(configA.ListenAddr, gossip.UDPConfig{PeerID: configA.PeerID})
 	if err != nil {
@@ -302,7 +310,7 @@ func TestPersistentGossipPullKeepsBothDirectionsUntilRevocation(t *testing.T) {
 	configA.Bootstrap = []syncConfigPeer{{ID: configB.PeerID, Addr: transportB.LocalAddr().String()}}
 	configB.Bootstrap = []syncConfigPeer{{ID: configA.PeerID, Addr: transportA.LocalAddr().String()}}
 
-	a := newTestDaemonFromOwners(&testApp{Clock: time.Now}, verifiedA, nil, &photonlinux.LinuxState{}, configA, time.Second)
+	a := newTestDaemonFromOwners(&testApp{Clock: time.Now}, &verifiedAValue, nil, &photonlinux.LinuxState{}, configA, time.Second)
 	b := newTestDaemonFromOwners(&testApp{Clock: time.Now}, &verifiedBValue, nil, &photonlinux.LinuxState{}, configB, time.Second)
 	defer a.Close()
 	defer b.Close()
@@ -313,10 +321,7 @@ func TestPersistentGossipPullKeepsBothDirectionsUntilRevocation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Discover both peers from the existing bootstrap address book.
-	if err := a.handleSyncTimerEvent(ctx, true); err != nil {
-		t.Fatal(err)
-	}
+	// The address book can start TCP before Gossip applies any snapshots.
 	for {
 		pathsA := a.gossipDriver.GossipTCPPeers()[configB.PeerID]
 		pathsB := b.gossipDriver.GossipTCPPeers()[configA.PeerID]
@@ -328,15 +333,21 @@ func TestPersistentGossipPullKeepsBothDirectionsUntilRevocation(t *testing.T) {
 			}
 			break
 		}
-		if err := pumpEventLoopSync(ctx, []*Daemon{a, b}, []*gossip.UDPTransport{transportA, transportB}); err != nil {
-			t.Fatalf("automatic TCP discovery: %v, A=%+v B=%+v", err, pathsA, pathsB)
+		select {
+		case <-ctx.Done():
+			t.Fatalf("cold peer TLS connections: %v, A=%+v B=%+v", ctx.Err(), pathsA, pathsB)
+		case <-time.After(10 * time.Millisecond):
 		}
+	}
+	if a.State.Common.ReadView().State.Network.Zones[verifiedBValue.ManagedZone] != nil ||
+		b.State.Common.ReadView().State.Network.Zones[verifiedAValue.ManagedZone] != nil {
+		t.Fatal("TLS handshake proof changed the committed Zone catalog")
 	}
 	// A must close both its outgoing and accepted connections when its
 	// committed view revokes B.
-	parentState := a.State.Common.ReadView().State
+	parentState := *owners.verified
 	parentState.ManagedZone, parentState.IdentityPrivateKey = "catofes.", parentKey
-	parentStore := corestate.NewStore(parentState, nil, nil)
+	parentStore := corestate.NewStore(&parentState, nil, nil)
 	defer parentStore.Close()
 	now := time.Now()
 	if _, err := parentStore.ApplyLocalIntent(ctx, corestate.RevokeDelegationIntent{

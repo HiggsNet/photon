@@ -13,7 +13,7 @@ import (
 	photoncrypto "github.com/HiggsNet/photon/pkg/crypto"
 )
 
-func TestBootstrapProofRequiresPinnedRootAndCertifiedKey(t *testing.T) {
+func TestGossipTCPDelegationProofRequiresTrustedRootAndCertifiedKey(t *testing.T) {
 	newKey := func() (ed25519.PublicKey, ed25519.PrivateKey) {
 		t.Helper()
 		public, private, err := ed25519.GenerateKey(rand.Reader)
@@ -51,6 +51,9 @@ func TestBootstrapProofRequiresPinnedRootAndCertifiedKey(t *testing.T) {
 	if err := transport.verifyBootstrapProof(server, serverKey, valid); err != nil {
 		t.Fatalf("valid bootstrap proof rejected: %v", err)
 	}
+	if err := transport.authorize(server.String(), serverKey, valid); err != nil {
+		t.Fatalf("valid ordinary peer proof rejected: %v", err)
+	}
 	for _, tc := range []struct {
 		name string
 		peer zone.ZonePath
@@ -64,7 +67,10 @@ func TestBootstrapProofRequiresPinnedRootAndCertifiedKey(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := transport.verifyBootstrapProof(tc.peer, tc.key, tc.data); !errors.Is(err, errTCPObjectPullAuthentication) {
-				t.Fatalf("unexpected verification result: %v", err)
+				t.Fatalf("unexpected bootstrap verification result: %v", err)
+			}
+			if err := transport.authorize(tc.peer.String(), tc.key, tc.data); !errors.Is(err, errTCPObjectPullAuthentication) {
+				t.Fatalf("unexpected ordinary peer verification result: %v", err)
 			}
 		})
 	}
