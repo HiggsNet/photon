@@ -35,8 +35,8 @@ func WritePeerDebug(w io.Writer, peer gossipview.Peer) error {
 			direction string
 			path      corehost.GossipTCPPath
 		}{{"outbound", peer.TCP.Outbound}, {"inbound", peer.TCP.Inbound}} {
-			out.Linef("tcp %s: %s local=%s remote=%s since=%s next_retry=%s error=%s",
-				item.direction, item.path.State, dash(item.path.Local), dash(item.path.Remote),
+			out.Linef("tcp %s: %s protocol=%s local=%s remote=%s since=%s next_retry=%s error=%s",
+				item.direction, item.path.State, dash(item.path.Protocol), dash(item.path.Local), dash(item.path.Remote),
 				gossipview.FormatTime(item.path.SinceUnix), gossipview.FormatTime(item.path.NextRetryUnix), dash(item.path.Error))
 		}
 	}

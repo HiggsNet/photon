@@ -23,6 +23,7 @@ type tcpObjectPullWrite struct {
 type tcpObjectPullSession struct {
 	conn      *tls.Conn
 	peer      string
+	protocol  string
 	connected time.Time
 	sent      chan tcpObjectPullWrite
 	done      chan struct{}
@@ -36,7 +37,7 @@ type tcpObjectPullSession struct {
 
 func newTCPObjectPullSession(conn *tls.Conn, peer string) *tcpObjectPullSession {
 	return &tcpObjectPullSession{
-		conn: conn, peer: peer, connected: time.Now(),
+		conn: conn, peer: peer, protocol: conn.ConnectionState().NegotiatedProtocol, connected: time.Now(),
 		sent: make(chan tcpObjectPullWrite, tcpObjectPullQueue), done: make(chan struct{}),
 		pending: make(map[uint64]chan *gossip.ObjectPullResponse),
 	}
@@ -102,7 +103,7 @@ func (s *tcpObjectPullSession) exchange(ctx context.Context, request *gossip.Obj
 			return nil, s.failure()
 		}
 	case <-ctx.Done():
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if request.Type != gossip.ObjectPullCatalogPage && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			s.close(errTCPObjectPullDisconnected)
 		}
 		return nil, ctx.Err()

@@ -33,6 +33,7 @@ type GossipObjectPullDial func(context.Context, string) (net.Conn, error)
 
 type GossipTCPPath struct {
 	State         string `json:"state"`
+	Protocol      string `json:"protocol,omitempty"`
 	Local         string `json:"local,omitempty"`
 	Remote        string `json:"remote,omitempty"`
 	SinceUnix     int64  `json:"since_unix,omitempty"`
@@ -163,12 +164,13 @@ func (p *tcpObjectPullPool) authorize(peer string, public ed25519.PublicKey) err
 func (p *tcpObjectPullPool) secure(ctx context.Context, conn net.Conn, expected string) (*tls.Conn, string, error) {
 	var peer string
 	config := &tls.Config{
-		MinVersion: tls.VersionTLS13, NextProtos: []string{gossip.ObjectPullALPN},
+		MinVersion: tls.VersionTLS13, NextProtos: []string{gossip.ObjectPullCatalogALPN, gossip.ObjectPullALPN},
 		Certificates: []tls.Certificate{p.certificate}, ClientAuth: tls.RequireAnyClientCert,
 		// TLS proves possession. The committed Photon trust chain authenticates the key.
 		InsecureSkipVerify: true,
 		VerifyConnection: func(state tls.ConnectionState) error {
-			if state.NegotiatedProtocol != gossip.ObjectPullALPN || len(state.PeerCertificates) != 1 {
+			if (state.NegotiatedProtocol != gossip.ObjectPullCatalogALPN && state.NegotiatedProtocol != gossip.ObjectPullALPN) ||
+				len(state.PeerCertificates) != 1 {
 				return fmt.Errorf("%w: missing protocol or peer identity", errTCPObjectPullAuthentication)
 			}
 			cert := state.PeerCertificates[0]
@@ -287,6 +289,20 @@ func (p *tcpObjectPullPool) run(session *tcpObjectPullSession, outbound bool) {
 		if err := p.quotas.Allow(session.peer, 0, 1, time.Now()); err != nil {
 			return &gossip.ObjectPullResponse{Error: err.Error()}
 		}
+		if request.Type == gossip.ObjectPullCatalogPage && session.protocol == gossip.ObjectPullCatalogALPN {
+			budget := p.driver.GossipConfig().MaxDatagramBytes
+			if transport := p.driver.Transport(); transport != nil {
+				budget = transport.MaxMessageBytes()
+			}
+			page, err := p.driver.buildGossipCatalogPage(request.Cursor, budget)
+			if err != nil {
+				return &gossip.ObjectPullResponse{Error: err.Error()}
+			}
+			if page == nil {
+				return &gossip.ObjectPullResponse{Error: "catalog unavailable"}
+			}
+			return &gossip.ObjectPullResponse{OK: true, CatalogPage: page}
+		}
 		return p.driver.GossipObjectPullResponse(request, p.driver.schedulerForRead().clock.Now())
 	})
 	p.mu.Lock()
@@ -395,7 +411,7 @@ func (p *tcpObjectPullPool) exchange(ctx context.Context, peerID string, request
 	last := peer.outboundError
 	p.mu.Unlock()
 	for i, session := range sessions {
-		if session == nil {
+		if session == nil || (request.Type == gossip.ObjectPullCatalogPage && session.protocol != gossip.ObjectPullCatalogALPN) {
 			continue
 		}
 		address = session.conn.RemoteAddr().String()
@@ -510,7 +526,7 @@ func (driver *GossipDriver) GossipTCPPeers() map[string]GossipTCPPeer {
 			}
 			return status
 		}
-		return GossipTCPPath{State: "connected", Local: session.conn.LocalAddr().String(),
+		return GossipTCPPath{State: "connected", Protocol: session.protocol, Local: session.conn.LocalAddr().String(),
 			Remote: session.conn.RemoteAddr().String(), SinceUnix: session.connected.Unix()}
 	}
 	result := make(map[string]GossipTCPPeer, len(pool.peers))

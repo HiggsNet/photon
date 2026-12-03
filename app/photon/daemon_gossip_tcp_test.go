@@ -5,6 +5,7 @@ import (
 	"context"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,20 +18,27 @@ func TestPersistentGossipPullBootstrapAndOneWayDial(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	verifiedA, configA, verifiedB, configB := buildTestABVerifiedStates(t)
+	const catalogBudget = 180
 	// A has an identity key but has not committed its delegation.
 	delete(verifiedA.Network.Zones, verifiedA.ManagedZone)
 
-	listen := func(cfg *appConfig) *gossip.Transport {
+	listen := func(cfg *appConfig) (*gossip.Transport, *catalogTestDatagram) {
 		t.Helper()
-		transport, err := listenTestGossipTransport(cfg.ListenAddr, gossip.Config{PeerID: cfg.PeerID})
+		datagram, err := photonlinux.ListenGossipDatagram(cfg.ListenAddr)
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = transport.Close() })
+		t.Cleanup(func() { _ = datagram.Close() })
+		guard := &catalogTestDatagram{DatagramIO: datagram}
+		transport, err := gossip.NewTransport(gossip.Config{PeerID: cfg.PeerID, MaxMessageBytes: catalogBudget}, guard)
+		if err != nil {
+			t.Fatal(err)
+		}
 		cfg.ListenAddr = transport.LocalAddr().String()
-		return transport
+		return transport, guard
 	}
-	transportA, transportB := listen(configA), listen(configB)
+	transportA, guardA := listen(configA)
+	transportB, guardB := listen(configB)
 	configA.Bootstrap = []syncConfigPeer{{ID: configB.PeerID, Addr: configB.ListenAddr}}
 	transportA.AddPeer(configB.PeerID, transportB.LocalAddr())
 	transportB.AddPeer(configA.PeerID, transportA.LocalAddr())
@@ -121,6 +129,14 @@ func TestPersistentGossipPullBootstrapAndOneWayDial(t *testing.T) {
 	waitFor("single authenticated connection", connected)
 	shortPull()
 
+	// After bootstrap, drop any UDP catalog traffic while leaving PING/PONG
+	// available. Convergence must use TCP for both directory pages and objects.
+	page, err := gossip.CatalogPageForDigests(b.State.Common.ReadCatalog().Digests, "", catalogBudget, configB.PeerID)
+	if err != nil || page.NextCursor == "" {
+		t.Fatalf("expected the test catalog to need several pages: page=%+v err=%v", page, err)
+	}
+	guardA.blockCatalog.Store(true)
+	guardB.blockCatalog.Store(true)
 	put := func(d *Daemon, key, value string) {
 		t.Helper()
 		_, err := d.State.Common.ApplyLocalIntent(ctx, corestate.PutRecordIntent{
@@ -169,6 +185,26 @@ func TestPersistentGossipPullBootstrapAndOneWayDial(t *testing.T) {
 	waitFor("reverse pull on the replacement", func() bool {
 		return received(b, a, "after-reconnect", valueA, "tcp-long-inbound")
 	})
+	if guardA.catalogAttempts.Load() != 0 || guardB.catalogAttempts.Load() != 0 {
+		t.Fatalf("unexpected UDP catalog traffic on usable TCP: A=%d B=%d", guardA.catalogAttempts.Load(), guardB.catalogAttempts.Load())
+	}
+}
+
+type catalogTestDatagram struct {
+	gossip.DatagramIO
+	blockCatalog    atomic.Bool
+	catalogAttempts atomic.Int32
+}
+
+func (d *catalogTestDatagram) WriteDatagram(data []byte, addr *net.UDPAddr) (int, error) {
+	if d.blockCatalog.Load() {
+		if message, err := gossip.UnmarshalMessage(data); err == nil &&
+			(message.Type == gossip.MessageFetchCatalogPage || message.Type == gossip.MessageCatalogPage) {
+			d.catalogAttempts.Add(1)
+			return len(data), nil
+		}
+	}
+	return d.DatagramIO.WriteDatagram(data, addr)
 }
 
 func TestPersistentGossipPullKeepsBothDirectionsUntilRevocation(t *testing.T) {

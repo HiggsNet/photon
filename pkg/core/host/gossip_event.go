@@ -203,11 +203,32 @@ func (driver *GossipDriver) handleGossipHostStep(ctx context.Context, hostEvent 
 		}
 		return false, events, nil
 	}
+	if completion, ok := hostEvent.(GossipEvent); ok && completion.pullRound != nil {
+		round := completion.pullRound
+		if !driver.completeGossipObjectPull(round) {
+			return false, nil, nil
+		}
+		if completion.tcpCatalog != nil {
+			if completion.tcpCatalog != round.catalog {
+				return false, nil, nil
+			}
+			round.catalog = nil
+			if completion.Value == nil {
+				outbound := completion.tcpCatalog.outbound
+				if driver.gossipPeerRevoked(outbound.PeerID, now) {
+					driver.dropRevokedGossipPeer(outbound.PeerID)
+					return false, nil, nil
+				}
+				sender := gossipDriverSender{transport: transport}
+				if err := sender.SendGossip(ctx, outbound); err != nil {
+					driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseSend, PeerID: outbound.PeerID, Err: err})
+				}
+				return false, nil, nil
+			}
+		}
+	}
 	event, ok := driver.GossipSessionEventFor(hostEvent)
 	if !ok {
-		return false, nil, nil
-	}
-	if completion, ok := hostEvent.(GossipEvent); ok && completion.pullRound != nil && !driver.completeGossipObjectPull(completion.pullRound) {
 		return false, nil, nil
 	}
 	if peerID := gossip.SyncEventPeerID(event); driver.gossipPeerRevoked(peerID, now) {

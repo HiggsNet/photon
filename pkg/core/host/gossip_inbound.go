@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/HiggsNet/photon/pkg/core/gossip"
+	corestate "github.com/HiggsNet/photon/pkg/core/state"
 )
 
 const GossipPhaseInbound = "inbound"
@@ -32,6 +33,9 @@ func (driver *GossipDriver) handleGossipMessage(ctx context.Context, message *go
 	case gossip.MessageFetchZone:
 		return nil, driver.respondGossipFetchZone(ctx, peerID, message.FetchZone, sender, budget)
 	case gossip.MessageCatalogPage:
+		if round := driver.objectPullRounds[peerID]; round != nil && round.catalog != nil {
+			return nil, nil
+		}
 		if message.CatalogPage != nil && driver.Gossip.Session(peerID) != nil {
 			return []gossip.SyncEvent{&gossip.CatalogPageReceivedEvent{PeerID: peerID, Page: message.CatalogPage}}, nil
 		}
@@ -100,16 +104,15 @@ func (driver *GossipDriver) respondGossipCatalogPage(ctx context.Context, messag
 	if message == nil || message.FetchCatalogPage == nil {
 		return
 	}
-	catalog := driver.readGossipCatalog()
-	if catalog == nil {
-		return
-	}
 	cursor := message.FetchCatalogPage.Cursor
-	page, err := gossip.CatalogPageForDigests(catalog.Digests, cursor, budget, driver.gossipConfig.PeerID)
+	page, err := driver.buildGossipCatalogPage(cursor, budget)
 	if err != nil {
 		driver.observeDatagramTooLarge(message.PeerID, "catalog_page", "", "", 0, budget, driver.schedulerForRead().clock.Now())
 		driver.observeCatalogReject(message.PeerID, cursor, gossip.RejectReason(err), driver.schedulerForRead().clock.Now())
 		driver.logGossip(slog.LevelWarn, "catalog_page_failed", message.PeerID, "responder", err, map[string]any{"cursor": cursor})
+		return
+	}
+	if page == nil {
 		return
 	}
 	driver.observeCatalogPage(message.PeerID, page, driver.schedulerForRead().clock.Now())
@@ -123,4 +126,12 @@ func (driver *GossipDriver) respondGossipCatalogPage(ctx context.Context, messag
 	}); err != nil {
 		driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseSend, PeerID: message.PeerID, Err: err})
 	}
+}
+
+func (driver *GossipDriver) buildGossipCatalogPage(cursor string, budget int) (*corestate.CatalogPage, error) {
+	catalog := driver.readGossipCatalog()
+	if catalog == nil {
+		return nil, nil
+	}
+	return gossip.CatalogPageForDigests(catalog.Digests, cursor, budget, driver.gossipConfig.PeerID)
 }

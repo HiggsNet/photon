@@ -79,6 +79,9 @@ func (driver *GossipDriver) ExecuteGossipActions(
 	}
 
 	for _, outbound := range plan.Outbound {
+		if driver.submitGossipTCPCatalog(session, outbound, plan.Timers) {
+			continue
+		}
 		if err := controller.SendGossip(ctx, outbound); err != nil {
 			driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseSend, PeerID: outbound.PeerID, Err: err})
 		}

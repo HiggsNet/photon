@@ -367,7 +367,7 @@ Phase 3: Object Pull（对象拉取）
 
 Linux 和 Windows 从现有 Gossip 邻居地址簿找到 TCP 候选，无需额外配置。双方分别维护自己拨出的连接，每个方向最多一条。任一连接都支持双向请求，NAT 后的节点主动拨一条即可。拉对象时先按已认证的 PeerID 使用现有连接，再从已知候选地址尝试短 TCP。
 
-新旧协议共用原 TCP 监听地址。拨号方用现有 object pull 格式发送 `stream-v2` 请求。旧版返回不支持该请求，客户端缓存结果并继续使用短 TCP。新版确认后在同一条 TCP 连接上建立 TLS 1.3，使用 ALPN `photon-gossip-object-pull/2`，并验证双方持有当前 Zone 授权的密钥。请求和响应用 ID 配对。UDP 报文及 Zone 快照格式保持兼容。
+新旧协议共用原 TCP 监听地址。拨号方用现有 object pull 格式发送 `stream-v2` 请求。旧版返回不支持该请求，客户端缓存结果并继续使用短 TCP。新版确认后在同一条 TCP 连接上建立 TLS 1.3，使用 ALPN `photon-gossip-object-pull/2`，并验证双方持有当前 Zone 授权的密钥。请求和响应用 ID 配对。双方支持目录分页时，TLS 优先协商 `photon-gossip-object-pull/2+catalog`，目录请求及响应随 Zone 快照复用长连接。PING/PONG 仍走 UDP，分页大小、游标和根摘要校验沿用现有规则。长连接不可用或对端只支持对象拉取时，目录分页继续用 UDP。UDP 报文及 Zone 快照格式保持兼容。
 
 未授权节点继续使用现有 bootstrap 流程。已提交自己的委派后才启动长连接。新旧版本混跑或回滚时继续使用旧传输。连接状态仅在内存，`photon debug peer <peer-id>` 查看连接方向、本地和远端地址、状态、重试和最近一次拉取使用的传输。
 

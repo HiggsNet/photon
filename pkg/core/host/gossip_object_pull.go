@@ -42,6 +42,7 @@ type gossipObjectPullRound struct {
 	cancel  context.CancelFunc
 	mu      sync.Mutex // serializes admission with round cancellation
 	running int
+	catalog *gossipTCPCatalogRequest // accessed only by the driver event loop
 }
 
 func (round *gossipObjectPullRound) begin() bool {
@@ -68,8 +69,9 @@ func (round *gossipObjectPullRound) stop() (drained bool) {
 }
 
 type gossipObjectPullJob struct {
-	action gossip.StartObjectPullAction
-	round  *gossipObjectPullRound
+	action  gossip.StartObjectPullAction
+	catalog *gossipTCPCatalogRequest
+	round   *gossipObjectPullRound
 }
 
 // StartGossipObjectPullWorkers starts GossipDriver's only object-pull worker group.
@@ -115,6 +117,10 @@ func (driver *GossipDriver) StartGossipObjectPullWorkers(ctx context.Context, ex
 
 // submitGossipObjectPull admits a job owned by a session without blocking the event loop.
 func (driver *GossipDriver) submitGossipObjectPull(session *gossip.SyncSession, action gossip.StartObjectPullAction) error {
+	return driver.submitGossipPullJob(session, action.PeerID, gossipObjectPullJob{action: action})
+}
+
+func (driver *GossipDriver) submitGossipPullJob(session *gossip.SyncSession, peerID string, job gossipObjectPullJob) error {
 	if driver == nil {
 		return ErrGossipDriverStopped
 	}
@@ -127,20 +133,24 @@ func (driver *GossipDriver) submitGossipObjectPull(session *gossip.SyncSession, 
 	if jobs == nil {
 		return ErrGossipObjectPullExecutorRequired
 	}
-	if session == nil || session.PeerID != action.PeerID {
+	if session == nil || session.PeerID != peerID {
 		return errGossipSessionNotFound
 	}
-	round := driver.objectPullRounds[action.PeerID]
+	round := driver.objectPullRounds[peerID]
 	if round == nil {
 		ctx, cancel := context.WithCancel(driver.objectPullContext)
 		round = &gossipObjectPullRound{session: session, ctx: ctx, cancel: cancel}
 		if driver.objectPullRounds == nil {
 			driver.objectPullRounds = make(map[string]*gossipObjectPullRound)
 		}
-		driver.objectPullRounds[action.PeerID] = round
+		driver.objectPullRounds[peerID] = round
 	}
+	job.round = round
 	select {
-	case jobs <- gossipObjectPullJob{action: action, round: round}:
+	case jobs <- job:
+		if job.catalog != nil {
+			round.catalog = job.catalog
+		}
 		return nil
 	default:
 		return ErrGossipObjectPullQueueFull
@@ -182,22 +192,13 @@ func (driver *GossipDriver) runGossipObjectPullWorker(ctx context.Context, jobs 
 			if !job.round.begin() {
 				continue
 			}
-			action, pullCtx := job.action, job.round.ctx
-			now := driver.schedulerForRead().clock.Now()
-			driver.observeObjectPullAttempt(action.PeerID, action.Zone, now)
-			completion := executor.pullGossipObject(pullCtx, action, driver.persistentObjectPull())
-			job.round.end()
-			if pullCtx.Err() == nil {
-				driver.observeObjectPullResult(completion, driver.schedulerForRead().clock.Now())
+			var event GossipEvent
+			if job.catalog != nil {
+				event = GossipEvent{Value: driver.pullGossipTCPCatalog(job.round.ctx, job.catalog), pullRound: job.round, tcpCatalog: job.catalog}
+			} else {
+				event = driver.runGossipObjectPull(job, executor)
 			}
-			driver.logGossip(slog.LevelDebug, "worker_done", completion.PeerID, GossipPhaseObjectPull, completion.Err, map[string]any{
-				"zone": completion.Zone, "addr": completion.Addr, "transport": completion.Transport, "bytes": completion.Bytes, "ok": completion.Err == nil,
-			})
-			event := GossipEvent{Value: &gossip.ObjectPullResultEvent{
-				PeerID: completion.PeerID, Zone: completion.Zone,
-				Snapshot: completion.Snapshot, Err: completion.Err,
-				Unreachable: completion.Unreachable,
-			}, pullRound: job.round}
+			job.round.end()
 			select {
 			case driver.completions <- event:
 			case <-ctx.Done():
@@ -205,4 +206,22 @@ func (driver *GossipDriver) runGossipObjectPullWorker(ctx context.Context, jobs 
 			}
 		}
 	}
+}
+
+func (driver *GossipDriver) runGossipObjectPull(job gossipObjectPullJob, executor *GossipObjectPullExecutor) GossipEvent {
+	action, pullCtx := job.action, job.round.ctx
+	now := driver.schedulerForRead().clock.Now()
+	driver.observeObjectPullAttempt(action.PeerID, action.Zone, now)
+	completion := executor.pullGossipObject(pullCtx, action, driver.persistentObjectPull())
+	if pullCtx.Err() == nil {
+		driver.observeObjectPullResult(completion, driver.schedulerForRead().clock.Now())
+	}
+	driver.logGossip(slog.LevelDebug, "worker_done", completion.PeerID, GossipPhaseObjectPull, completion.Err, map[string]any{
+		"zone": completion.Zone, "addr": completion.Addr, "transport": completion.Transport, "bytes": completion.Bytes, "ok": completion.Err == nil,
+	})
+	return GossipEvent{Value: &gossip.ObjectPullResultEvent{
+		PeerID: completion.PeerID, Zone: completion.Zone,
+		Snapshot: completion.Snapshot, Err: completion.Err,
+		Unreachable: completion.Unreachable,
+	}, pullRound: job.round}
 }

@@ -39,8 +39,9 @@ type Event interface {
 
 // GossipEvent carries an externally produced gossip protocol event.
 type GossipEvent struct {
-	Value     gossip.SyncEvent
-	pullRound *gossipObjectPullRound
+	Value      gossip.SyncEvent
+	pullRound  *gossipObjectPullRound
+	tcpCatalog *gossipTCPCatalogRequest
 }
 
 func (GossipEvent) isHostEvent() {}

@@ -17,20 +17,23 @@ type ObjectPullRequestType string
 const (
 	ObjectPullZone               ObjectPullRequestType = "zone"
 	ObjectPullStream             ObjectPullRequestType = "stream-v2"
+	ObjectPullCatalogPage        ObjectPullRequestType = "catalog-page"
 	ObjectPullUnsupportedRequest                       = "unsupported request type"
 )
 
-// ObjectPullRequest is sent over TCP to request a Zone snapshot.
+// ObjectPullRequest is sent over TCP to request a Zone snapshot or a catalog page.
 type ObjectPullRequest struct {
-	Type ObjectPullRequestType `msgpack:"t"`
-	Zone zone.ZonePath         `msgpack:"z"`
+	Type   ObjectPullRequestType `msgpack:"t"`
+	Zone   zone.ZonePath         `msgpack:"z"`
+	Cursor string                `msgpack:"c,omitempty"`
 }
 
 // ObjectPullResponse is returned by the TCP object-pull server.
 type ObjectPullResponse struct {
-	OK       bool                    `msgpack:"ok"`
-	Snapshot *corestate.ZoneSnapshot `msgpack:"s,omitempty"`
-	Error    string                  `msgpack:"e,omitempty"`
+	OK          bool                    `msgpack:"ok"`
+	Snapshot    *corestate.ZoneSnapshot `msgpack:"s,omitempty"`
+	CatalogPage *corestate.CatalogPage  `msgpack:"c,omitempty"`
+	Error       string                  `msgpack:"e,omitempty"`
 }
 
 // ObjectPullSource returns detached objects from one committed common store.

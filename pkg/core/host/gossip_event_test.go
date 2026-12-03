@@ -527,3 +527,42 @@ func TestGossipDriverPeriodicSyncPreservesActiveSessionsWithFullQueue(t *testing
 		t.Fatal("force replaced active session")
 	}
 }
+
+func TestGossipTCPCatalogRetriesOnlyTheCurrentPageOverUDP(t *testing.T) {
+	now := time.Unix(100, 0)
+	peerID := "peer-a"
+	driver := NewGossipDriver(newFakeClock(now), 2, &memoryGossipStateStore{views: []corestate.View{loadedGossipState()}}, GossipDriverConfig{})
+	defer driver.Stop()
+	_, datagram := bindMemoryGossipTransport(t, driver, peerID)
+	session := driver.Gossip.NewSession(peerID)
+	session.State = gossip.SyncSessionCatalogDiffing
+	page := &gossipTCPCatalogRequest{outbound: gossip.OutboundMessage{
+		PeerID: peerID,
+		Message: &gossip.Message{Type: gossip.MessageFetchCatalogPage, FetchCatalogPage: &gossip.FetchCatalogPage{
+			Cursor: "2",
+		}},
+	}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	round := &gossipObjectPullRound{session: session, ctx: ctx, cancel: cancel, catalog: page}
+	driver.objectPullRounds = map[string]*gossipObjectPullRound{peerID: round}
+
+	stale := &gossipTCPCatalogRequest{}
+	if _, err := driver.HandleGossipHostEvent(ctx, GossipEvent{pullRound: round, tcpCatalog: stale}, now); err != nil {
+		t.Fatal(err)
+	}
+	if datagram.writeCount() != 0 || round.catalog != page {
+		t.Fatal("stale TCP result changed the pending page")
+	}
+
+	if _, err := driver.HandleGossipHostEvent(ctx, GossipEvent{pullRound: round, tcpCatalog: page}, now); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := datagram.lastWrite()
+	msg, err := gossip.UnmarshalMessage(data)
+	if err != nil || msg.FetchCatalogPage == nil || msg.FetchCatalogPage.Cursor != "2" ||
+		datagram.writeCount() != 1 || round.catalog != nil || session.State != gossip.SyncSessionCatalogDiffing {
+		t.Fatalf("invalid UDP retry: message=%+v writes=%d pending=%v state=%s err=%v",
+			msg, datagram.writeCount(), round.catalog != nil, session.State, err)
+	}
+}
