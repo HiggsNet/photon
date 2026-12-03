@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/HiggsNet/photon/internal/trusttunnel"
@@ -62,6 +63,8 @@ type proxyDirectory struct {
 	sessions       map[*watchedSession]struct{}
 	v2Sessions     map[*watchedV2Session]struct{}
 	refreshRequest chan chan error
+	clientRevision func() uint64
+	revision       atomic.Uint64
 }
 
 func openProxyDirectory(ctx context.Context, socket string) (*proxyDirectory, error) {
@@ -71,12 +74,12 @@ func openProxyDirectory(ctx context.Context, socket string) (*proxyDirectory, er
 func openProxyDirectoryWithRefresh(ctx context.Context, socket string, refresh time.Duration) (*proxyDirectory, error) {
 	return openDirectory(ctx, func(ctx context.Context, request service.ProxyReadRequest) (service.ProxyReadResponse, error) {
 		return readProxyData(ctx, socket, request)
-	}, refresh)
+	}, refresh, nil)
 }
 
 type directoryReader func(context.Context, service.ProxyReadRequest) (service.ProxyReadResponse, error)
 
-func openDirectory(ctx context.Context, read directoryReader, refresh time.Duration) (*proxyDirectory, error) {
+func openDirectory(ctx context.Context, read directoryReader, refresh time.Duration, clientRevision func() uint64) (*proxyDirectory, error) {
 	request := service.ProxyReadRequest{Kind: service.ProxyReadDirectory}
 	reply, err := read(ctx, request)
 	if err != nil {
@@ -90,9 +93,27 @@ func openDirectory(ctx context.Context, read directoryReader, refresh time.Durat
 	cache.refresh(refresh, now)
 	directory := &proxyDirectory{
 		view: cache.view, sessions: make(map[*watchedSession]struct{}), refreshRequest: make(chan chan error),
+		clientRevision: clientRevision,
 	}
+	directory.revision.Store(reply.Revision)
 	go directory.run(ctx, read, refresh, &cache)
 	return directory, nil
+}
+
+func (d *proxyDirectory) snapshotForClient(ctx context.Context) (service.ProxyDirectory, error) {
+	if d.clientRevision == nil {
+		return d.snapshotV2(), nil
+	}
+	revision := d.revision.Load()
+	view := d.snapshotV2()
+	if revision == d.clientRevision() && view.ValidUntil.After(time.Now()) {
+		return view, nil
+	}
+	if err := d.refreshNow(ctx); err != nil {
+		view.ValidUntil = time.Time{}
+		return view, err
+	}
+	return d.snapshotV2(), nil
 }
 
 func (d *proxyDirectory) refreshNow(ctx context.Context) error {
@@ -142,15 +163,20 @@ func (c *directoryCache) setLifetime() {
 
 func (d *proxyDirectory) run(ctx context.Context, read directoryReader, refresh time.Duration, cache *directoryCache) {
 	nextRefresh := cache.checkedAt.Add(refresh)
-	timer := time.NewTimer(0)
-	defer timer.Stop()
+	var timer *time.Timer
+	var wake <-chan time.Time
+	if d.clientRevision == nil {
+		timer = time.NewTimer(0)
+		defer timer.Stop()
+		wake = timer.C
+	}
 	defer d.update(&service.ProxyDirectory{}, time.Time{})
 	for {
 		var result chan error
 		select {
 		case <-ctx.Done():
 			return
-		case <-timer.C:
+		case <-wake:
 		case result = <-d.refreshRequest:
 		}
 		now := time.Now()
@@ -183,14 +209,17 @@ func (d *proxyDirectory) run(ctx context.Context, read directoryReader, refresh 
 			cache.setLifetime()
 		}
 		d.update(&cache.view, now)
+		d.revision.Store(cache.source.Revision)
 		if result != nil {
 			result <- refreshErr
 		}
 		next := nextRefresh
-		if cache.view.ValidUntil.After(now) && cache.view.ValidUntil.Before(next) {
-			next = cache.view.ValidUntil
+		if timer != nil {
+			if cache.view.ValidUntil.After(now) && cache.view.ValidUntil.Before(next) {
+				next = cache.view.ValidUntil
+			}
+			timer.Reset(time.Until(next))
 		}
-		timer.Reset(time.Until(next))
 	}
 }
 

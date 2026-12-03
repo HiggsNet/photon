@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -123,6 +124,36 @@ func TestDirectoryRefreshKeepsCachedRevisionAndExpiresLeaseLocally(t *testing.T)
 	}
 }
 
+func TestClientDirectoryReadsOnlyWhenNeeded(t *testing.T) {
+	network, peer, _ := directoryTestZone(t)
+	var revision, reads atomic.Uint64
+	directory, err := openDirectory(t.Context(), func(_ context.Context, request service.ProxyReadRequest) (service.ProxyReadResponse, error) {
+		reads.Add(1)
+		reply := service.ProxyReadResponse{Epoch: "test-epoch", Revision: revision.Load()}
+		if request.Epoch != reply.Epoch || request.Revision != reply.Revision {
+			reply.ManagedZone, reply.Network = peer, network
+		}
+		return reply, nil
+	}, 10*time.Millisecond, revision.Load)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision.Add(1)
+	time.Sleep(50 * time.Millisecond)
+	if got := reads.Load(); got != 1 {
+		t.Fatalf("idle client read the directory %d times, want the startup read only", got)
+	}
+	for range 2 {
+		view, err := directory.snapshotForClient(t.Context())
+		if err != nil || view.ManagedZone != peer || !view.ValidUntil.After(time.Now()) {
+			t.Fatalf("on-demand directory unavailable: %+v, %v", view, err)
+		}
+	}
+	if got := reads.Load(); got != 2 {
+		t.Fatalf("client read the directory %d times, want startup and one changed revision", got)
+	}
+}
+
 func TestV2ClientLoadsPublishedIdentityBeforeReadyAndKeepsItOnRestart(t *testing.T) {
 	network, peer, key := directoryTestZone(t)
 	store := corestate.NewStore(&corestate.VerifiedState{ManagedZone: peer, Network: network, IdentityPrivateKey: key}, nil, nil)
@@ -131,6 +162,7 @@ func TestV2ClientLoadsPublishedIdentityBeforeReadyAndKeepsItOnRestart(t *testing
 		Client: &v2ClientConfig{DefaultListen: "127.0.0.1:0"},
 	}
 	host := Host{
+		ClientDirectoryRevision: func() uint64 { return uint64(store.VerifiedRevision()) },
 		Read: func(_ context.Context, request service.ProxyReadRequest) (service.ProxyReadResponse, error) {
 			view := store.ReadDiscoveryRecordPrefixes("", service.RecordKeyProxy)
 			reply := service.ProxyReadResponse{Epoch: "test-epoch", Revision: uint64(view.Revision)}

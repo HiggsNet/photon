@@ -25,6 +25,9 @@ type Host struct {
 	LookupPeer   func(context.Context, string, string) ([]netip.Addr, error)
 	DialExit     func(context.Context, string, netip.AddrPort) (net.Conn, error)
 	ClientReady  func(*EmbeddedClient)
+	// ClientDirectoryRevision enables on-demand reads for a client-only node
+	// and limits locally originated stream checks to establishment.
+	ClientDirectoryRevision func() uint64
 }
 
 type EmbeddedConfig struct {
@@ -33,7 +36,7 @@ type EmbeddedConfig struct {
 
 func NewDesktopClient(statePath string) *EmbeddedConfig {
 	return &EmbeddedConfig{config: v2Config{
-		StateDir: filepath.Clean(statePath) + ".proxy-v2", DirectoryRefresh: 2 * time.Second,
+		StateDir: filepath.Clean(statePath) + ".proxy-v2", DirectoryRefresh: directoryRefresh,
 		Client: &v2ClientConfig{DefaultListen: "127.0.0.1:0"},
 	}}
 }
@@ -153,13 +156,14 @@ func (c *EmbeddedClient) Request(request EmbeddedClientRequest) (any, error) {
 			return nil, fmt.Errorf("unknown proxy action %q", request.Action)
 		}
 	}
+	view, _ := c.node.directory.snapshotForClient(c.node.ctx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return struct {
 		Routes    []EmbeddedRoute     `json:"routes"`
 		Directory v2EndpointDirectory `json:"directory"`
 		Probe     *embeddedProbe      `json:"probe,omitempty"`
-	}{c.Routes(), v2ListEndpoints(c.node.directory.snapshotV2(), time.Now()), c.probe}, nil
+	}{c.Routes(), v2ListEndpoints(view, time.Now()), c.probe}, nil
 }
 
 func (c *EmbeddedClient) startProbe(name string, request v2ProbeRequest, limit time.Duration, opener tunnelOpener) error {

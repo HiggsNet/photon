@@ -87,7 +87,11 @@ func runV2Node(ctx context.Context, config v2Config, host Host) error {
 		return err
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	directory, err := openDirectory(ctx, host.Read, config.DirectoryRefresh)
+	clientRevision := host.ClientDirectoryRevision
+	if config.Relay != nil || len(config.Exits) != 0 {
+		clientRevision = nil
+	}
+	directory, err := openDirectory(ctx, host.Read, config.DirectoryRefresh, clientRevision)
 	if err != nil {
 		cancel()
 		return err
@@ -313,6 +317,11 @@ func (n *v2Node) start() error {
 	return n.publish()
 }
 
+func (n *v2Node) newV2Client(route, udp string) *v2Client {
+	return &v2Client{directory: n.directory, pool: n.pool, key: n.key, route: route, udp: udp,
+		checkOnOpenOnly: n.host.ClientDirectoryRevision != nil}
+}
+
 func (n *v2Node) startClient(routes map[string]clientRoute) (*routeManager, error) {
 	client := n.config.Client
 	prefixes, _ := parseV2SourcePrefixes(client.AllowedSources)
@@ -325,7 +334,7 @@ func (n *v2Node) startClient(routes map[string]clientRoute) (*routeManager, erro
 		}
 	}
 	manager := newRouteManager(n.ctx, n.db, func(entry clientEntry) *v2Client {
-		return &v2Client{directory: n.directory, pool: n.pool, key: n.key, route: entry.v2Route, udp: entry.udp}
+		return n.newV2Client(entry.v2Route, entry.udp)
 	})
 	manager.prepare = v2PrepareEntry(n.directory.managedZone(), len(prefixes) != 0)
 	manager.defaultListen = client.DefaultListen

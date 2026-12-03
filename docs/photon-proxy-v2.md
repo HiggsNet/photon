@@ -19,7 +19,6 @@ For example, a Windows client can use the following `proxy-v2.yaml`:
 
 ```yaml
 state_dir: proxy-state
-directory_refresh: 2s
 client:
   admin:
     listen: 127.0.0.1:19573
@@ -40,6 +39,12 @@ also configure Relay and Exit bindings, including the `link_local` port groups
 shown below. A direct hop needs an authenticated Photon link to the adjacent
 node in the requested outer address family. The Windows daemon carries direct
 TCP over that link independently of Wintun business routes and Babel selection.
+
+A client-only Windows node refreshes its local directory when opening a stream
+or listing endpoints if the daemon revision changed or the cached view expired.
+Windows checks locally originated streams at establishment. Relay and Exit
+nodes keep their periodic directory checks and enforce Zone revocation on
+streams they forward.
 
 The proxy creates a private Windows ACL on a new `state_dir`. Use a dedicated
 directory on NTFS and keep the state and configuration available to the

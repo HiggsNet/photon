@@ -46,6 +46,9 @@ func (d *Daemon) runProxyV2(ctx context.Context, logger *slog.Logger, store *cor
 		},
 		DialDirect: direct.dial, ListenDirect: direct.listen,
 		ClientReady: d.proxyClient.Store,
+		ClientDirectoryRevision: func() uint64 {
+			return uint64(store.VerifiedRevision())
+		},
 		DialPeer: func(ctx context.Context, via, device string, address netip.AddrPort) (net.Conn, error) {
 			return dialProxyPeer(ctx, resolver, d.config.Wintun.AdapterName, via, device, address)
 		},

@@ -103,8 +103,9 @@ func (n *v2Node) v2AdminHandler(manager *routeManager, listen string, isTCP bool
 			"socks5_allowed_sources": n.config.Client.AllowedSources,
 		})
 	})
-	mux.HandleFunc("GET /v1/endpoints", func(w http.ResponseWriter, _ *http.Request) {
-		writeRouteJSON(w, http.StatusOK, v2ListEndpoints(n.directory.snapshotV2(), time.Now()))
+	mux.HandleFunc("GET /v1/endpoints", func(w http.ResponseWriter, r *http.Request) {
+		view, _ := n.directory.snapshotForClient(r.Context())
+		writeRouteJSON(w, http.StatusOK, v2ListEndpoints(view, time.Now()))
 	})
 	mux.HandleFunc("GET /v1/candidates", func(w http.ResponseWriter, r *http.Request) {
 		protocol := r.URL.Query().Get("protocol")
@@ -125,7 +126,8 @@ func (n *v2Node) v2AdminHandler(manager *routeManager, listen string, isTCP bool
 			writeRouteError(w, fmt.Errorf("%w: unknown protocol", errRouteInvalid))
 			return
 		}
-		writeRouteJSON(w, http.StatusOK, v2ListCandidates(n.directory.snapshotV2(), protocol, destination, time.Now()))
+		view, _ := n.directory.snapshotForClient(r.Context())
+		writeRouteJSON(w, http.StatusOK, v2ListCandidates(view, protocol, destination, time.Now()))
 	})
 	handleProbe := func(w http.ResponseWriter, r *http.Request) {
 		var request v2ProbeRequest
@@ -161,7 +163,7 @@ func (n *v2Node) v2AdminHandler(manager *routeManager, listen string, isTCP bool
 				ip := addr.Addr().Unmap()
 				scope = netip.PrefixFrom(ip, ip.BitLen()).String()
 			}
-			opener = &v2Client{directory: n.directory, pool: n.pool, key: n.key, route: v2RouteString(request.Hops), udp: scope}
+			opener = n.newV2Client(v2RouteString(request.Hops), scope)
 		}
 		if request.Kind == "download" {
 			// Extend the normal admin write deadline for a slow transfer.

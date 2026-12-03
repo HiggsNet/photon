@@ -568,4 +568,27 @@ func TestV2RelayExitAndRotation(t *testing.T) {
 	if len(remaining) != 1 || remaining[0] != dual[1] {
 		t.Fatalf("old TLS pin not retired: %v", remaining)
 	}
+
+	refresh()
+	a.host.ClientDirectoryRevision = func() uint64 { return 0 }
+	desktop := a.newV2Client(client.route, "")
+	active, err := desktop.open(ctx, target.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer active.Close()
+	view = fixture.view(origin)
+	delete(view.V2, origin)
+	a.directory.update(&view, time.Now())
+	assertEcho(active)
+	if rejected, err := desktop.open(ctx, target.Addr().String()); err == nil {
+		_ = rejected.Close()
+		t.Fatal("desktop opened a new stream without a valid identity")
+	}
+	revoked := fixture.view(relay)
+	delete(revoked.V2, origin)
+	b.directory.update(&revoked, time.Now())
+	if _, err := active.Read(make([]byte, 1)); err == nil || ctx.Err() != nil {
+		t.Fatalf("relay did not close the revoked stream: %v", err)
+	}
 }

@@ -114,22 +114,33 @@ func v2Role(index, count int) string {
 	return "relay"
 }
 
+func resolveV2Route(view service.ProxyDirectory, hops []v2Hop, protocol string, now time.Time) ([]v2Endpoint, bool) {
+	endpoints := make([]v2Endpoint, 0, len(hops))
+	for i, hop := range hops {
+		endpoint, ok := resolveV2Endpoint(view, hop, protocol, v2Role(i, len(hops)), now)
+		if !ok {
+			return nil, false
+		}
+		endpoints = append(endpoints, endpoint)
+	}
+	return endpoints, true
+}
+
+func v2RouteIdentityValid(view service.ProxyDirectory, origin zone.ZonePath, key string, now time.Time) bool {
+	identity := view.V2[origin].Identity
+	return identity != nil && identity.ValidAt(now) && identity.PublicKey == key
+}
+
 // Verify that a signed identity and the trust bindings outlive the stream.
 // Address and port rotation leave already established streams alone.
 func watchV2Route(ctx context.Context, directory *proxyDirectory, view service.ProxyDirectory,
 	origin zone.ZonePath, key string, hops []v2Hop, protocol string) (context.Context, func(), bool) {
-	now := time.Now()
-	required := make([]v2Endpoint, 0, len(hops))
-	for i, hop := range hops {
-		endpoint, ok := resolveV2Endpoint(view, hop, protocol, v2Role(i, len(hops)), now)
-		if !ok {
-			return ctx, func() {}, false
-		}
-		required = append(required, endpoint)
+	required, ok := resolveV2Route(view, hops, protocol, time.Now())
+	if !ok {
+		return ctx, func() {}, false
 	}
 	return directory.watchV2(ctx, func(next service.ProxyDirectory, timeNow time.Time) bool {
-		identity := next.V2[origin].Identity
-		if identity == nil || !identity.ValidAt(timeNow) || identity.PublicKey != key {
+		if !v2RouteIdentityValid(next, origin, key, timeNow) {
 			return false
 		}
 		for i, hop := range hops {
@@ -418,14 +429,18 @@ func (p *v2DialPool) connect(ctx context.Context, view service.ProxyDirectory, h
 }
 
 type v2Client struct {
-	directory  *proxyDirectory
-	pool       *v2DialPool
-	key        ed25519.PrivateKey
-	route, udp string
+	directory       *proxyDirectory
+	pool            *v2DialPool
+	key             ed25519.PrivateKey
+	route, udp      string
+	checkOnOpenOnly bool
 }
 
 func (c *v2Client) open(ctx context.Context, target string) (*tunnelStream, error) {
-	view := c.directory.snapshotV2()
+	view, err := c.directory.snapshotForClient(ctx)
+	if err != nil {
+		return nil, &v2HopError{code: "no_candidate", index: -1, inner: err}
+	}
 	origin := view.ManagedZone
 	hops, err := v2Hops(c.route, origin)
 	if err != nil {
@@ -442,11 +457,21 @@ func (c *v2Client) open(ctx context.Context, target string) (*tunnelStream, erro
 		}
 		targetHeader, protocol = "udp="+scope, "udp"
 	}
-	headers, err := signV2Route(c.key, origin, c.route, targetHeader, time.Now())
+	now := time.Now()
+	headers, err := signV2Route(c.key, origin, c.route, targetHeader, now)
 	if err != nil {
 		return nil, err
 	}
 	publicKey := delegationEncoding.EncodeToString(c.key.Public().(ed25519.PublicKey))
+	if c.checkOnOpenOnly {
+		if !v2RouteIdentityValid(view, origin, publicKey, now) {
+			return nil, &v2HopError{code: "no_candidate", index: -1}
+		}
+		if _, ok := resolveV2Route(view, hops, protocol, now); !ok {
+			return nil, &v2HopError{code: "no_candidate", index: -1}
+		}
+		return c.pool.connect(ctx, view, hops, 0, protocol, headers)
+	}
 	ctx, release, ok := watchV2Route(ctx, c.directory, view, origin, publicKey, hops, protocol)
 	if !ok {
 		return nil, &v2HopError{code: "no_candidate", index: -1}
