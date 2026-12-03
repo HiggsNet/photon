@@ -73,13 +73,20 @@ a refresh interval. A newly learned update can take up to one refresh period
 to reach the proxy. Upgrade the daemon and proxy together because the read
 socket uses a versioned request and response.
 
-The write socket can
-replace this Zone's v2 proxy records and has no general Photon management
-methods. Both sockets use mode `0660`. Put them in a directory with a dedicated
+The write socket accepts a complete replacement or a `withdraw` list of
+individual record keys in this Zone. Remove a role from the publisher's
+configuration to keep it withdrawn across publication renewals. Both sockets
+use mode `0660`. Put them in a directory with a dedicated
 proxy group and restrict write-socket access to the local proxy publisher.
 When the daemon and proxy run as different users, a root-owned setgid directory
 gives the sockets the intended group. Enable only the proxy publisher that owns
 the Zone's local proxy records.
+
+On shutdown the publisher withdraws its relay and named exit endpoints.
+The client signing identity keeps its lease and is reused on restart with the
+same key. The shared TLS pin record can outlive the endpoints it authenticates.
+After its initial publication, the proxy refreshes the local directory before
+starting the client listeners, including when it had to renew an expired identity.
 
 Use a persistent private `state_dir` (mode `0700`). Its `state.db` stores the
 SOCKS5 routing state, signing key, TLS certificate and private key, and port and

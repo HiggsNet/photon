@@ -26,6 +26,8 @@ import (
 
 const v2LeaseDuration = 24 * time.Hour
 
+var errV2WithdrawalUnsupported = errors.New("proxy daemon does not support selective withdrawal")
+
 type v2Node struct {
 	ctx             context.Context
 	host            Host
@@ -122,6 +124,10 @@ func runV2Node(ctx context.Context, config v2Config, host Host) error {
 	if err := node.start(); err != nil {
 		return err
 	}
+	defer node.withdrawEndpoints()
+	if err := directory.refreshNow(ctx); err != nil {
+		return fmt.Errorf("refresh Photon Proxy directory after publication: %w", err)
+	}
 	var routeErrors <-chan error
 	if config.Client != nil {
 		manager, err := node.startClient(routes)
@@ -140,11 +146,6 @@ func runV2Node(ctx context.Context, config v2Config, host Host) error {
 	for {
 		select {
 		case <-ctx.Done():
-			stopCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-			defer stop()
-			if err := host.Publish(stopCtx, service.ProxyV2Publication{Replace: true}); err != nil {
-				log.Printf("withdraw Photon Proxy publication on shutdown: %v", err)
-			}
 			return nil
 		case err := <-node.errors:
 			return err
@@ -156,6 +157,48 @@ func runV2Node(ctx context.Context, config v2Config, host Host) error {
 			}
 		}
 	}
+}
+
+func (n *v2Node) withdrawEndpoints() {
+	var publication service.ProxyV2Publication
+	if n.config.Relay != nil {
+		publication.Withdraw = append(publication.Withdraw, service.ProxyV2EndpointPrefix+"relay")
+	}
+	for _, id := range slices.Sorted(maps.Keys(n.config.Exits)) {
+		publication.Withdraw = append(publication.Withdraw, service.ProxyV2EndpointPrefix+id)
+	}
+	if len(publication.Withdraw) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(n.ctx), 2*time.Second)
+	defer cancel()
+	err := n.host.Publish(ctx, publication)
+	if errors.Is(err, errV2WithdrawalUnsupported) {
+		err = n.withdrawEndpointsLegacy(ctx)
+	}
+	if err != nil {
+		log.Printf("withdraw Photon Proxy endpoints on shutdown: %v", err)
+	}
+}
+
+func (n *v2Node) withdrawEndpointsLegacy(ctx context.Context) error {
+	publication := service.ProxyV2Publication{Replace: true}
+	if n.config.Client != nil {
+		reply, err := n.host.Read(ctx, service.ProxyReadRequest{Kind: service.ProxyReadDirectory})
+		if err != nil {
+			return err
+		}
+		if reply.Network == nil || reply.Network.Zones[reply.ManagedZone] == nil {
+			return errors.New("missing local directory for endpoint withdrawal")
+		}
+		if record := reply.Network.Zones[reply.ManagedZone].Records[service.ProxyV2IdentityKey]; record != nil {
+			identity := service.ProxyV2Record{Key: record.Key, Type: record.Type, Value: record.Value}
+			if _, lease, err := service.ParseProxyV2Record(identity); err == nil && lease.ValidAt(time.Now()) {
+				publication.Records = []service.ProxyV2Record{identity}
+			}
+		}
+	}
+	return n.host.Publish(ctx, publication)
 }
 
 func (n *v2Node) report(err error) {
@@ -425,6 +468,9 @@ func sendV2Publication(ctx context.Context, socket string, publication service.P
 		return err
 	}
 	if !result.OK {
+		if len(publication.Withdraw) != 0 && result.Error == `json: unknown field "withdraw"` {
+			return errV2WithdrawalUnsupported
+		}
 		return fmt.Errorf("publish proxy records: %s", result.Error)
 	}
 	return nil

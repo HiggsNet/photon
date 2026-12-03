@@ -115,8 +115,10 @@ type ProxyV2Peer struct {
 }
 
 type ProxyV2Publication struct {
-	Records []ProxyV2Record `json:"records"`
+	Records  []ProxyV2Record `json:"records"`
+	Withdraw []string        `json:"withdraw,omitempty"`
 	// Replace withdraws records omitted by the single local publisher.
+	// It cannot be combined with an explicit list of keys to withdraw.
 	Replace bool `json:"replace,omitempty"`
 }
 

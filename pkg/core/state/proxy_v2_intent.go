@@ -22,11 +22,13 @@ func (ProxyV2Intent) isLocalIntent() {}
 
 func applyProxyV2Intent(state *VerifiedState, intent ProxyV2Intent, now time.Time) (*zone.Record, zone.ZonePath, error) {
 	owner := state.ManagedZone
-	if !owner.Valid() || owner.IsRoot() || len(intent.Publication.Records) > 128 {
+	publication := intent.Publication
+	if !owner.Valid() || owner.IsRoot() || len(publication.Records)+len(publication.Withdraw) > 128 ||
+		(publication.Replace && len(publication.Withdraw) != 0) {
 		return nil, "", errors.New("invalid local proxy publication")
 	}
 	desired := make(map[string]service.ProxyV2Record)
-	for _, item := range intent.Publication.Records {
+	for _, item := range publication.Records {
 		body, lease, err := service.ParseProxyV2Record(item)
 		if err != nil {
 			return nil, "", fmt.Errorf("%s: %w", item.Key, err)
@@ -43,25 +45,37 @@ func applyProxyV2Intent(state *VerifiedState, intent ProxyV2Intent, now time.Tim
 		}
 		desired[item.Key] = item
 	}
-	if intent.Publication.Replace {
+	withdraw := publication.Withdraw
+	for _, key := range withdraw {
+		if _, exists := desired[key]; exists || !strings.HasPrefix(key, service.ProxyV2Prefix) {
+			return nil, "", fmt.Errorf("invalid proxy withdrawal key %q", key)
+		}
+	}
+	if publication.Replace {
 		if zs := state.Network.Zones[owner]; zs != nil {
-			for key, current := range zs.Records {
-				if _, exists := desired[key]; exists || !strings.HasPrefix(key, service.ProxyV2Prefix) {
-					continue
+			for key := range zs.Records {
+				if _, exists := desired[key]; !exists && strings.HasPrefix(key, service.ProxyV2Prefix) {
+					withdraw = append(withdraw, key)
 				}
-				item := service.ProxyV2Record{Key: key, Type: current.Type, Value: current.Value}
-				body, lease, err := service.ParseProxyV2Record(item)
-				if err != nil || !lease.Active {
-					continue
-				}
-				proxyV2Lease(body).Active = false
-				item.Value, err = json.Marshal(body)
-				if err != nil {
-					return nil, "", err
-				}
-				desired[key] = item
 			}
 		}
+	}
+	for _, key := range withdraw {
+		current := recordAt(state, owner, key)
+		if current == nil {
+			continue
+		}
+		item := service.ProxyV2Record{Key: key, Type: current.Type, Value: current.Value}
+		body, lease, err := service.ParseProxyV2Record(item)
+		if err != nil || !lease.Active {
+			continue
+		}
+		proxyV2Lease(body).Active = false
+		item.Value, err = json.Marshal(body)
+		if err != nil {
+			return nil, "", err
+		}
+		desired[key] = item
 	}
 	var result *zone.Record
 	var changed zone.ZonePath

@@ -10,20 +10,19 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	corestate "github.com/HiggsNet/photon/pkg/core/state"
 	"github.com/HiggsNet/photon/pkg/core/zone"
 	photoncrypto "github.com/HiggsNet/photon/pkg/crypto"
 	"github.com/HiggsNet/photon/pkg/service"
 )
 
-func TestDirectoryRefreshKeepsCachedRevisionAndExpiresLeaseLocally(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	now := time.Now()
-	leaseUntil := now.Add(2 * time.Second).Truncate(time.Second)
+func directoryTestZone(t *testing.T) (*zone.NetworkState, zone.ZonePath, ed25519.PrivateKey) {
+	t.Helper()
 	network := zone.NewNetworkState()
 	rootPublic, rootKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -45,9 +44,18 @@ func TestDirectoryRefreshKeepsCachedRevisionAndExpiresLeaseLocally(t *testing.T)
 	}
 	network.Zones[root].Delegations[peer] = delegation
 	network.Zones[peer] = zone.NewZoneState(peer, &authority)
+	return network, peer, peerKey
+}
+
+func TestDirectoryRefreshKeepsCachedRevisionAndExpiresLeaseLocally(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	now := time.Now()
+	leaseUntil := now.Add(2 * time.Second).Truncate(time.Second)
+	network, peer, peerKey := directoryTestZone(t)
 	body, err := json.Marshal(service.ProxyV2Identity{
 		ProxyV2Lease: service.ProxyV2Lease{Active: true, ExpiresAt: leaseUntil.Unix()},
-		PublicKey:    delegationEncoding.EncodeToString(peerPublic),
+		PublicKey:    delegationEncoding.EncodeToString(peerKey.Public().(ed25519.PublicKey)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -112,6 +120,123 @@ func TestDirectoryRefreshKeepsCachedRevisionAndExpiresLeaseLocally(t *testing.T)
 		}
 	case <-time.After(time.Until(leaseUntil) + time.Second):
 		t.Fatal("expired lease retained the active session")
+	}
+}
+
+func TestV2ClientLoadsPublishedIdentityBeforeReadyAndKeepsItOnRestart(t *testing.T) {
+	network, peer, key := directoryTestZone(t)
+	store := corestate.NewStore(&corestate.VerifiedState{ManagedZone: peer, Network: network, IdentityPrivateKey: key}, nil, nil)
+	config := v2Config{
+		StateDir: filepath.Join(t.TempDir(), "proxy"), DirectoryRefresh: time.Hour,
+		Client: &v2ClientConfig{DefaultListen: "127.0.0.1:0"},
+	}
+	host := Host{
+		Read: func(_ context.Context, request service.ProxyReadRequest) (service.ProxyReadResponse, error) {
+			view := store.ReadDiscoveryRecordPrefixes("", service.RecordKeyProxy)
+			reply := service.ProxyReadResponse{Epoch: "test-epoch", Revision: uint64(view.Revision)}
+			if request.Epoch != reply.Epoch || request.Revision != reply.Revision {
+				reply.ManagedZone, reply.Network = view.ManagedZone, view.Network
+			}
+			return reply, nil
+		},
+		Publish: func(ctx context.Context, publication service.ProxyV2Publication) error {
+			_, err := store.ApplyLocalIntent(ctx, corestate.ProxyV2Intent{Publication: publication}, time.Now())
+			return err
+		},
+	}
+	boot := func() (*service.ProxyV2Identity, uint64) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		ready := make(chan *service.ProxyV2Identity, 1)
+		host.ClientReady = func(client *EmbeddedClient) {
+			if client != nil {
+				ready <- client.node.directory.snapshotV2().V2[peer].Identity
+			}
+		}
+		done := make(chan error, 1)
+		go func() { done <- runV2Node(ctx, config, host) }()
+		var identity *service.ProxyV2Identity
+		select {
+		case identity = <-ready:
+		case err := <-done:
+			t.Fatalf("proxy exited before becoming ready: %v", err)
+		case <-ctx.Done():
+			t.Fatal("proxy did not become ready")
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if identity == nil || !identity.ValidAt(time.Now()) {
+			t.Fatal("proxy became ready without its published signing identity")
+		}
+		record := store.ReadView().State.Network.Zones[peer].Records[service.ProxyV2IdentityKey]
+		if record == nil {
+			t.Fatal("client identity missing after shutdown")
+		}
+		_, lease, err := service.ParseProxyV2Record(service.ProxyV2Record{Key: record.Key, Type: record.Type, Value: record.Value})
+		if err != nil || !lease.ValidAt(time.Now()) {
+			t.Fatalf("client identity withdrawn at shutdown: %+v, %v", lease, err)
+		}
+		return identity, record.Version
+	}
+	first, firstVersion := boot()
+	restarted, version := boot()
+	if *first != *restarted || version != firstVersion {
+		t.Fatalf("restart changed client identity or record version: %+v → %+v, %d → %d", first, restarted, firstVersion, version)
+	}
+}
+
+func TestV2ShutdownWithdrawsEndpointsAndPreservesClient(t *testing.T) {
+	network, peer, key := directoryTestZone(t)
+	now := time.Now()
+	value, err := json.Marshal(service.ProxyV2Identity{
+		ProxyV2Lease: service.ProxyV2Lease{Active: true, ExpiresAt: now.Add(time.Hour).Unix()},
+		PublicKey:    delegationEncoding.EncodeToString(key.Public().(ed25519.PublicKey)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := service.ProxyV2Record{Key: service.ProxyV2IdentityKey, Type: service.ProxyV2IdentityType, Value: value}
+	network.Zones[peer].Records[identity.Key] = &zone.Record{Zone: peer, Key: identity.Key, Type: identity.Type, Value: identity.Value}
+	for _, legacy := range []bool{false, true} {
+		var publications []service.ProxyV2Publication
+		node := v2Node{
+			ctx: t.Context(),
+			config: v2Config{
+				Client: &v2ClientConfig{}, Relay: &v2RelayConfig{}, Exits: map[string]v2ExitConfig{"wan": {}},
+			},
+			host: Host{
+				Read: func(context.Context, service.ProxyReadRequest) (service.ProxyReadResponse, error) {
+					return service.ProxyReadResponse{ManagedZone: peer, Network: network}, nil
+				},
+				Publish: func(_ context.Context, publication service.ProxyV2Publication) error {
+					publications = append(publications, publication)
+					if legacy && len(publication.Withdraw) != 0 {
+						return errV2WithdrawalUnsupported
+					}
+					return nil
+				},
+			},
+		}
+		node.withdrawEndpoints()
+		want := []string{service.ProxyV2EndpointPrefix + "relay", service.ProxyV2EndpointPrefix + "wan"}
+		if len(publications) == 0 || !slices.Equal(publications[0].Withdraw, want) || publications[0].Replace {
+			t.Fatalf("unexpected withdrawal: %+v", publications)
+		}
+		if !legacy && len(publications) != 1 {
+			t.Fatalf("unexpected publications: %+v", publications)
+		}
+		if legacy {
+			if len(publications) != 2 || !publications[1].Replace || len(publications[1].Records) != 1 {
+				t.Fatalf("unexpected legacy withdrawal: %+v", publications)
+			}
+			kept := publications[1].Records[0]
+			if kept.Key != identity.Key || kept.Type != identity.Type || string(kept.Value) != string(identity.Value) {
+				t.Fatalf("legacy withdrawal changed identity: %+v", kept)
+			}
+		}
 	}
 }
 

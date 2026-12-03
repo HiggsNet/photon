@@ -57,10 +57,11 @@ type watchedSession struct {
 }
 
 type proxyDirectory struct {
-	mu         sync.Mutex
-	view       service.ProxyDirectory
-	sessions   map[*watchedSession]struct{}
-	v2Sessions map[*watchedV2Session]struct{}
+	mu             sync.Mutex
+	view           service.ProxyDirectory
+	sessions       map[*watchedSession]struct{}
+	v2Sessions     map[*watchedV2Session]struct{}
+	refreshRequest chan chan error
 }
 
 func openProxyDirectory(ctx context.Context, socket string) (*proxyDirectory, error) {
@@ -87,9 +88,26 @@ func openDirectory(ctx context.Context, read directoryReader, refresh time.Durat
 	now := time.Now()
 	cache := directoryCache{source: reply}
 	cache.refresh(refresh, now)
-	directory := &proxyDirectory{view: cache.view, sessions: make(map[*watchedSession]struct{})}
+	directory := &proxyDirectory{
+		view: cache.view, sessions: make(map[*watchedSession]struct{}), refreshRequest: make(chan chan error),
+	}
 	go directory.run(ctx, read, refresh, &cache)
 	return directory, nil
+}
+
+func (d *proxyDirectory) refreshNow(ctx context.Context) error {
+	result := make(chan error, 1)
+	select {
+	case d.refreshRequest <- result:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-result:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 type directoryCache struct {
@@ -128,14 +146,17 @@ func (d *proxyDirectory) run(ctx context.Context, read directoryReader, refresh 
 	defer timer.Stop()
 	defer d.update(&service.ProxyDirectory{}, time.Time{})
 	for {
+		var result chan error
 		select {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
+		case result = <-d.refreshRequest:
 		}
 		now := time.Now()
 		rebuild := now.Before(cache.checkedAt) || !cache.boundary.IsZero() && !now.Before(cache.boundary)
-		if !now.Before(nextRefresh) {
+		var refreshErr error
+		if result != nil || !now.Before(nextRefresh) {
 			request := service.ProxyReadRequest{Kind: service.ProxyReadDirectory, Epoch: cache.source.Epoch, Revision: cache.source.Revision}
 			reply, err := read(ctx, request)
 			now = time.Now()
@@ -149,6 +170,10 @@ func (d *proxyDirectory) run(ctx context.Context, read directoryReader, refresh 
 				cache.expiry = now.Add(refresh).Add(directoryRetry)
 				nextRefresh = now.Add(refresh)
 			default:
+				refreshErr = err
+				if refreshErr == nil {
+					refreshErr = errors.New("proxy daemon returned an invalid directory response")
+				}
 				nextRefresh = now.Add(min(directoryRetry, refresh))
 			}
 		}
@@ -158,6 +183,9 @@ func (d *proxyDirectory) run(ctx context.Context, read directoryReader, refresh 
 			cache.setLifetime()
 		}
 		d.update(&cache.view, now)
+		if result != nil {
+			result <- refreshErr
+		}
 		next := nextRefresh
 		if cache.view.ValidUntil.After(now) && cache.view.ValidUntil.Before(next) {
 			next = cache.view.ValidUntil
