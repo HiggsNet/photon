@@ -363,6 +363,14 @@ Phase 3: Object Pull（对象拉取）
 - Linux 与 Windows 共用候选选择：保留有效的 verified observed/grace path、bootstrap 和 signed endpoint，去重后依次尝试；UDP 可达不代表 TCP 可达，TCP 单独记录成功和失败。
 - 网络错误或单次尝试超时后切换其他地址。全部候选共用至多 5s 的 object pull budget（调用方更早的 deadline 优先），每次尝试为剩余候选预留时间；取消、quota 或协议响应错误直接结束。最近 TCP 成功的地址优先，失败地址降级 30s，闲置历史在 2min 后清除。
 
+### 持续 TCP object pull
+
+Linux 和 Windows 从现有 Gossip 邻居地址簿找到 TCP 候选，无需额外配置。双方分别维护自己拨出的连接，每个方向最多一条。任一连接都支持双向请求，NAT 后的节点主动拨一条即可。拉对象时先按已认证的 PeerID 使用现有连接，再从已知候选地址尝试短 TCP。
+
+新旧协议共用原 TCP 监听地址。拨号方用现有 object pull 格式发送 `stream-v2` 请求。旧版返回不支持该请求，客户端缓存结果并继续使用短 TCP。新版确认后在同一条 TCP 连接上建立 TLS 1.3，使用 ALPN `photon-gossip-object-pull/2`，并验证双方持有当前 Zone 授权的密钥。请求和响应用 ID 配对。UDP 报文及 Zone 快照格式保持兼容。
+
+未授权节点继续使用现有 bootstrap 流程。已提交自己的委派后才启动长连接。新旧版本混跑或回滚时继续使用旧传输。连接状态仅在内存，`photon debug peer <peer-id>` 查看连接方向、本地和远端地址、状态、重试和最近一次拉取使用的传输。
+
 ### 5.2 UDP Chunk Fallback（兜底路径）
 
 当 TCP object pull 因超时或网络不可达而失败时，接收方请求 UDP chunk fallback。本机队列、并发或 quota 不足，以及协议响应错误和取消，直接结束本轮并退避，不触发另一次 UDP bulk transfer：
