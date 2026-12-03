@@ -536,26 +536,26 @@ func TestGossipTCPCatalogRetriesOnlyTheCurrentPageOverUDP(t *testing.T) {
 	_, datagram := bindMemoryGossipTransport(t, driver, peerID)
 	session := driver.Gossip.NewSession(peerID)
 	session.State = gossip.SyncSessionCatalogDiffing
-	page := &catalogPullRequest{outbound: gossip.OutboundMessage{
-		PeerID: peerID,
-		Message: &gossip.Message{Type: gossip.MessageFetchCatalogPage, FetchCatalogPage: &gossip.FetchCatalogPage{
-			Cursor: "2",
-		}},
-	}}
+	page := &catalogPullRequest{peerID: peerID, cursor: "2"}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	round := &objectPullRound{session: session, ctx: ctx, cancel: cancel, catalog: page}
 	driver.objectPull = &objectPullDriver{rounds: map[string]*objectPullRound{peerID: round}}
+	udpPage := &gossip.Message{PeerID: peerID, Type: gossip.MessageCatalogPage, CatalogPage: &corestate.CatalogPage{}}
+	if events, err := driver.handleGossipMessage(ctx, udpPage, nil, 0); err != nil || len(events) != 0 {
+		t.Fatalf("received a UDP page during TCP request: events=%v err=%v", events, err)
+	}
 
 	stale := &catalogPullRequest{}
-	if _, err := driver.HandleGossipHostEvent(ctx, GossipEvent{pullRound: round, tcpCatalog: stale}, now); err != nil {
+	if _, err := driver.HandleGossipHostEvent(ctx, GossipEvent{pullRound: round, tcpCatalog: &catalogPullResult{request: stale}}, now); err != nil {
 		t.Fatal(err)
 	}
 	if datagram.writeCount() != 0 || round.catalog != page {
 		t.Fatal("stale TCP result changed the pending page")
 	}
 
-	if _, err := driver.HandleGossipHostEvent(ctx, GossipEvent{pullRound: round, tcpCatalog: page}, now); err != nil {
+	timeout := GossipEvent{pullRound: round, tcpCatalog: &catalogPullResult{request: page, path: "tcp-long-outbound", err: context.DeadlineExceeded}}
+	if _, err := driver.HandleGossipHostEvent(ctx, timeout, now); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := datagram.lastWrite()
@@ -564,5 +564,11 @@ func TestGossipTCPCatalogRetriesOnlyTheCurrentPageOverUDP(t *testing.T) {
 		datagram.writeCount() != 1 || round.catalog != nil || session.State != gossip.SyncSessionCatalogDiffing {
 		t.Fatalf("invalid UDP retry: message=%+v writes=%d pending=%v state=%s err=%v",
 			msg, datagram.writeCount(), round.catalog != nil, session.State, err)
+	}
+	if events, err := driver.handleGossipMessage(ctx, udpPage, nil, 0); err != nil || len(events) != 1 {
+		t.Fatalf("did not receive the UDP page after fallback: events=%v err=%v", events, err)
+	}
+	if _, err := driver.HandleGossipHostEvent(ctx, timeout, now); err != nil || datagram.writeCount() != 1 {
+		t.Fatalf("duplicate TCP result retried the page: writes=%d err=%v", datagram.writeCount(), err)
 	}
 }

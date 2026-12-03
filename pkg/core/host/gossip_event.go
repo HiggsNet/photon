@@ -202,22 +202,26 @@ func (driver *GossipDriver) handleGossipHostStep(ctx context.Context, hostEvent 
 		return false, events, nil
 	}
 	if completion, ok := hostEvent.(GossipEvent); ok && completion.pullRound != nil {
-		peerID := completion.pullRound.session.PeerID
-		accepted, drained := driver.pulls().acceptCompletion(completion, driver.Gossip.Session(peerID))
+		round := completion.pullRound
+		peerID := round.session.PeerID
+		accepted, drained := driver.pulls().acceptCompletion(round)
 		if drained {
 			driver.startDeferredGossipSession(peerID)
 		}
-		if !accepted {
+		if !accepted || round.session != driver.Gossip.Session(peerID) {
 			return false, nil, nil
 		}
-		if request := completion.tcpCatalog; request != nil && completion.Value == nil {
-			outbound := request.outbound
-			if driver.gossipPeerRevoked(outbound.PeerID, now) {
-				driver.dropRevokedGossipPeer(outbound.PeerID)
+		if result := completion.tcpCatalog; result != nil {
+			if round.catalog != result.request {
 				return false, nil, nil
 			}
-			if err := sender.SendGossip(ctx, outbound); err != nil {
-				driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseSend, PeerID: outbound.PeerID, Err: err})
+			round.catalog = nil
+			if driver.gossipPeerRevoked(peerID, now) {
+				driver.dropRevokedGossipPeer(peerID)
+				return false, nil, nil
+			}
+			if event := driver.finishTCPCatalog(ctx, result, sender); event != nil {
+				return driver.handleGossipSessionEvent(ctx, event, now, sender)
 			}
 			return false, nil, nil
 		}

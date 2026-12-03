@@ -39,7 +39,7 @@ type Event interface {
 type GossipEvent struct {
 	Value      gossip.SyncEvent
 	pullRound  *objectPullRound
-	tcpCatalog *catalogPullRequest
+	tcpCatalog *catalogPullResult
 }
 
 func (GossipEvent) isHostEvent() {}

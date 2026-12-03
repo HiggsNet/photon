@@ -41,7 +41,7 @@ type objectPullRound struct {
 	cancel        context.CancelFunc
 	mu            sync.Mutex // serializes admission with round cancellation
 	running       int
-	catalog       *catalogPullRequest // accessed only by the driver event loop
+	catalog       *catalogPullRequest // current catalog request, owned by the host event loop
 	bootstrapOnly bool
 	bootstrap     *tcpSession // guarded by mu
 }
@@ -88,16 +88,13 @@ func (driver *GossipDriver) submitGossipPullJob(session *gossip.SyncSession, job
 	if driver.stopped {
 		return ErrGossipDriverStopped
 	}
-	return driver.objectPull.submit(session, job)
-}
-
-func (pulls *objectPullDriver) submit(session *gossip.SyncSession, job objectPullJob) error {
+	pulls := driver.objectPull
 	if pulls == nil || pulls.jobs == nil {
 		return ErrObjectPullDriverRequired
 	}
 	peerID := job.action.PeerID
 	if job.catalog != nil {
-		peerID = job.catalog.outbound.PeerID
+		peerID = job.catalog.peerID
 	}
 	if session == nil || session.PeerID != peerID {
 		return errGossipSessionNotFound
@@ -144,15 +141,9 @@ func (pulls *objectPullDriver) bootstrapOnly(peerID string) bool {
 	return round != nil && round.bootstrapOnly
 }
 
-func (pulls *objectPullDriver) acceptsUDPCatalog(peerID string) bool {
-	round := pulls.round(peerID)
-	return round == nil || (round.catalog == nil && !round.bootstrapOnly)
-}
-
-// acceptCompletion checks request ownership on the event loop and retires any
-// canceled round whose workers have drained.
-func (pulls *objectPullDriver) acceptCompletion(completion GossipEvent, session *gossip.SyncSession) (accepted, drained bool) {
-	round := completion.pullRound
+// acceptCompletion checks the pull lifecycle and retires canceled work once
+// its workers have drained. The host matches the result to its sync request.
+func (pulls *objectPullDriver) acceptCompletion(round *objectPullRound) (accepted, drained bool) {
 	peerID := round.session.PeerID
 	if pulls.round(peerID) != round {
 		return false, false
@@ -165,13 +156,6 @@ func (pulls *objectPullDriver) acceptCompletion(completion GossipEvent, session 
 			delete(pulls.rounds, peerID)
 		}
 		return false, drained
-	}
-	request := completion.tcpCatalog
-	if round.session != session || (request != nil && request != round.catalog) {
-		return false, false
-	}
-	if request != nil {
-		round.catalog = nil
 	}
 	return true, false
 }
@@ -187,7 +171,7 @@ func (pulls *objectPullDriver) runWorker() {
 			}
 			var event GossipEvent
 			if job.catalog != nil {
-				event = GossipEvent{Value: pulls.pullCatalog(job.round, job.catalog), pullRound: job.round, tcpCatalog: job.catalog}
+				event = GossipEvent{pullRound: job.round, tcpCatalog: pulls.pullCatalog(job.round, job.catalog)}
 			} else {
 				event = pulls.pullObject(job)
 			}

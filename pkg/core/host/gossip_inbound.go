@@ -42,7 +42,9 @@ func (driver *GossipDriver) handleGossipMessage(ctx context.Context, message *go
 		}
 		return nil, err
 	case gossip.MessageCatalogPage:
-		if message.CatalogPage != nil && driver.pulls().acceptsUDPCatalog(peerID) && driver.Gossip.Session(peerID) != nil {
+		round := driver.pulls().round(peerID)
+		if message.CatalogPage != nil && driver.Gossip.Session(peerID) != nil &&
+			(round == nil || (round.catalog == nil && !round.bootstrapOnly)) {
 			return []gossip.SyncEvent{&gossip.CatalogPageReceivedEvent{PeerID: peerID, Page: message.CatalogPage}}, nil
 		}
 	case gossip.MessageObjectChunk:
