@@ -62,11 +62,9 @@ contrib/update.sh --component photon-services --version services-v0.7.19
 运行中的进程由现有服务管理器按各自安排重新加载。升级 Proxy 前，核对它与 daemon 的[目录和发布接口](docs/photon-proxy-v2.md#daemon-and-local-state)兼容性。
 省略 `--component` 时安装或更新原有整套 Linux 包。Ubuntu 的 [BIRD 补丁包](docs/new/bird-packages.md#ubuntu)继续通过 APT 独立管理。
 
-Windows 11 amd64 的独立发布使用 `windows-v` 标签，在 [GitHub Releases](https://github.com/HiggsNet/photon/releases) 提供原生客户端 ZIP、Photon-FlClash ZIP 和 EXE 安装版。上一次合并发布的下载仍可用：[v0.7.18 原生便携包](https://github.com/HiggsNet/photon/releases/download/v0.7.18/photon-v0.7.18-windows-amd64.zip)、[Photon-FlClash 安装版](https://github.com/HiggsNet/photon/releases/download/v0.7.18/photon-flclash-v0.7.18-windows-amd64-setup.exe) 和 [Photon-FlClash 便携包](https://github.com/HiggsNet/photon/releases/download/v0.7.18/photon-flclash-v0.7.18-windows-amd64.zip)。ZIP 需完整解压后运行，EXE 安装版按向导安装。原生客户端需管理员权限，Photon-FlClash 在连接时请求后台授权。操作步骤见 [Windows 使用说明](docs/photon-windows/README.zh-CN.txt) 和 [Photon-FlClash 客户端说明](app/photon-flclash/README.md)。
+Windows 11 amd64 的原生客户端使用 `windows-v` 标签，在 [Photon Releases](https://github.com/HiggsNet/photon/releases) 提供 ZIP 和 SHA256 校验文件。便携包同时提供后台 `photon-windows.exe` 与原生界面 `photon-windows-gui.exe`。完整解压后，从原生界面启动并管理后台，升级时保留原有配置与数据库。测试源码快照时可手动运行 **Windows packages**。安装和入网步骤见 [Windows 使用说明](docs/photon-windows/README.zh-CN.txt)。
 
-便携包同时提供独立后台 `photon-windows.exe` 与原生界面 `photon-windows-gui.exe`。从原生界面启动并管理后台，升级时保留原有配置与数据库。
-
-各 Windows 包附带 SHA256 校验文件。需要测试源码快照时可手动运行 **Windows packages**。Photon-FlClash 安装版提供开始菜单入口、可选桌面快捷方式及卸载入口，覆盖安装与卸载保留用户配置和身份。
+[Photon-FlClash](https://github.com/HiggsNet/photon-flclash) 在独立仓库维护和构建。已公开的 [v0.7.20 安装版](https://github.com/HiggsNet/photon/releases/download/windows-v0.7.20/photon-flclash-v0.7.20-windows-amd64-setup.exe) 和 [v0.7.20 便携包](https://github.com/HiggsNet/photon/releases/download/windows-v0.7.20/photon-flclash-v0.7.20-windows-amd64.zip) 可继续下载。
 
 其他安装方式：
 

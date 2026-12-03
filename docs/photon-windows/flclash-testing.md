@@ -1,5 +1,7 @@
 # Photon / FlClash Windows 接入验收
 
+以下为迁仓前的验收记录。当前源码与打包流程位于 [Photon-FlClash](https://github.com/HiggsNet/photon-flclash)，历史构建所用脚本可在 [Windows v0.7.20 的源码](https://github.com/HiggsNet/photon/tree/windows-v0.7.20/app/photon-flclash) 中查看。
+
 ## 范围与环境
 
 2026-11-06，Windows 11 测试 VM `10.16.252.11`，使用已有 `windows-test.catofes.` 身份、配置和数据库。未新建入网身份，未改服务器授权、路由或代理服务部署。测试前后核对原配置文件字节；数据库继续由独立 Photon 后台独占。
