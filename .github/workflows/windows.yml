@@ -8,11 +8,9 @@ on:
       - 'windows-v[0-9]*'
     paths:
       - '.github/workflows/windows.yml'
-      - '.github/actions/setup-flclash/**'
       - 'Makefile'
       - 'go.mod'
       - 'go.sum'
-      - 'app/photon-flclash/**'
       - 'app/photon-windows/**'
       - 'app/photon-windows-gui/**'
       - 'internal/gossipview/**'
@@ -133,114 +131,10 @@ jobs:
       - name: Test Windows Proxy v2 state, replay protection and named pipe
         run: go test -count=1 -run '^(TestWindowsProxy|TestV2Replay|TestV2CompactSignedRoute)' ./internal/photonproxy
 
-  frontend-tests:
-    name: Test Photon frontend on Linux
-    needs: metadata
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      CARGO_BUILD_JOBS: '4'
-      PACKAGE_VERSION: ${{ needs.metadata.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Flutter Linux dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libstdc++-12-dev libayatana-appindicator3-dev libglu1-mesa
-      - uses: ./.github/actions/setup-flclash
-      - name: Analyze and test Photon frontend
-        shell: bash
-        working-directory: build/photon-flclash/upstream
-        run: |
-          set -euo pipefail
-          flutter pub get
-          dart run intl_utils:generate
-          flutter analyze --no-fatal-infos
-          flutter test --dart-define=PHOTON_BUILD=true \
-            --dart-define="PHOTON_PACKAGE_VERSION=$PACKAGE_VERSION" \
-            test/photon test/providers/action_test.dart test/providers/system_action_test.dart test/l10n test/lint
-
-  flclash:
-    name: Build and test Photon-FlClash amd64 ZIP and installer
-    needs: [metadata, portable]
-    runs-on: windows-2022
-    timeout-minutes: 45
-    env:
-      PACKAGE_VERSION: ${{ needs.metadata.outputs.version }}
-      CARGO_BUILD_JOBS: '4'
-    steps:
-      - name: Configure Git for Windows sources
-        shell: bash
-        run: |
-          git config --global core.autocrlf false
-          git config --global core.longpaths true
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/setup-flclash
-      - uses: actions/download-artifact@v4
-        with:
-          name: photon-windows-amd64
-          path: backend-artifact
-      - name: Verify shared Photon backend
-        shell: pwsh
-        run: |
-          ./docs/scripts/windows-portable-verify.ps1 `
-            -Archive "backend-artifact/photon-$env:PACKAGE_VERSION-windows-amd64.zip" `
-            -Checksum backend-artifact/photon-windows-amd64.sha256 `
-            -OutputDirectory build/windows-amd64
-      - name: Build Photon-FlClash portable package
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path dist | Out-Null
-          ./app/photon-flclash/build-windows.ps1 `
-            -Checkout build/photon-flclash/upstream `
-            -BackendDirectory build/windows-amd64 `
-            -ArchivePath "dist/photon-flclash-$env:PACKAGE_VERSION-windows-amd64.zip" `
-            -PackageVersion $env:PACKAGE_VERSION
-          Move-Item -LiteralPath "dist/photon-flclash-$env:PACKAGE_VERSION-windows-amd64.zip.sha256" `
-            -Destination dist/photon-flclash-windows-amd64.sha256
-      - name: Analyze Windows frontend
-        shell: bash
-        working-directory: build/photon-flclash/upstream
-        run: |
-          set -euo pipefail
-          flutter analyze --no-fatal-infos
-      - name: Verify FlClash package and backend identity
-        shell: pwsh
-        run: |
-          ./docs/scripts/windows-portable-verify.ps1 `
-            -Archive "dist/photon-flclash-$env:PACKAGE_VERSION-windows-amd64.zip" `
-            -Checksum dist/photon-flclash-windows-amd64.sha256 `
-            -OutputDirectory verified-flclash -BackendDirectory build/windows-amd64
-      - name: Build Photon-FlClash installer
-        shell: pwsh
-        run: |
-          ./app/photon-flclash/build-installer.ps1 `
-            -Archive "dist/photon-flclash-$env:PACKAGE_VERSION-windows-amd64.zip" `
-            -Checksum dist/photon-flclash-windows-amd64.sha256 `
-            -OutputPath "dist/photon-flclash-$env:PACKAGE_VERSION-windows-amd64-setup.exe" `
-            -PackageVersion $env:PACKAGE_VERSION
-      - name: Test installer lifecycle
-        shell: pwsh
-        run: |
-          ./docs/scripts/windows-installer-smoke.ps1 `
-            -Installer "dist/photon-flclash-$env:PACKAGE_VERSION-windows-amd64-setup.exe" `
-            -BundleDirectory verified-flclash
-      - uses: actions/upload-artifact@v4
-        with:
-          name: photon-flclash-windows-amd64
-          if-no-files-found: error
-          compression-level: 0
-          path: |
-            dist/*.zip
-            dist/*.exe
-            dist/*.sha256
-
   release:
     name: Publish Windows release
     if: startsWith(github.ref, 'refs/tags/windows-v')
-    needs: [native-tests, frontend-tests, flclash]
+    needs: native-tests
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -248,9 +142,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: photon-*windows-amd64
+          name: photon-windows-amd64
           path: dist
-          merge-multiple: true
       - name: Prepare release notes
         shell: bash
         run: |
@@ -259,7 +152,7 @@ jobs:
           if [[ -f $notes ]]; then
             cp "$notes" dist/RELEASE_NOTES.md
           else
-            printf '%s\n' 'Windows amd64 原生便携包、Photon-FlClash 便携包和安装器，以及 SHA256 校验文件见附件。' > dist/RELEASE_NOTES.md
+            printf '%s\n' 'Windows amd64 原生便携包和 SHA256 校验文件见附件。' > dist/RELEASE_NOTES.md
           fi
       - name: Publish release
         uses: softprops/action-gh-release@v2
@@ -270,5 +163,4 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             dist/*.zip
-            dist/*.exe
             dist/*.sha256

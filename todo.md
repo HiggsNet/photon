@@ -418,7 +418,7 @@ B6 仍单独覆盖睡眠恢复、物理断网、崩溃恢复、长时间稳定�
 
 ## D. Windows 后台独立、可替换前端与双 TUN
 
-2026-11-06 最新决定：后台与原生 GUI 已拆分，由同级 `app/photon-flclash` 接管日常界面与代理。统一入口提供状态、隧道、节点、路由、服务、诊断、多代理选择、配置和授权。原生 GUI 保留，权限拆分和完整共存矩阵继续跟踪。
+后台与原生 GUI 已拆分，日常界面和代理由独立的 [Photon-FlClash](https://github.com/HiggsNet/photon-flclash) 提供。统一入口提供状态、隧道、节点、路由、服务、诊断、多代理选择、配置和授权。原生 GUI 保留，权限拆分和完整共存矩阵继续跟踪。
 
 目标与边界：
 
@@ -492,7 +492,7 @@ B6 仍单独覆盖睡眠恢复、物理断网、崩溃恢复、长时间稳定�
 2026-11-06：Photon 已成为 Windows 侧栏一级入口，提供六个详细页面与多选服务。完整 Windows release 已构建；真实桌面六页切换、控件多选及经 FlClash 的三个 HTTPS 代理出口已通过。双 TUN 的恢复、DNS 和更多网络组合继续由 D1/D4/D7 跟踪。
 
 - [x] 固定 FlClash v0.9.3 (`be847366`)、其 Mihomo (`024245dc`) 和 prism_ui (`63450c0a`)；新增 `app/photon-flclash` 的版本锁、最小上游补丁、独立 overlay 与可重复源码准备脚本，避免直接维护一份完整上游源码副本。
-- [x] 增加“工具 → Photon”原型页，复用现有私有流启动/停止独立后台并展示状态、地址与连接数量；核对启动 PID/配置摘要/状态路径，安全模式禁用，页面销毁不停止后台，应用退出统一回收。协议、controller、页面及上游退出/widget/lint 回归已验证，见 [接入记录](app/photon-flclash/README.md)。
+- [x] 增加“工具 → Photon”原型页，复用现有私有流启动/停止独立后台并展示状态、地址与连接数量；核对启动 PID/配置摘要/状态路径，安全模式禁用，页面销毁不停止后台，应用退出统一回收。协议、controller、页面及上游退出/widget/lint 回归已验证，见 [接入记录](https://github.com/HiggsNet/photon/blob/windows-v0.7.20/app/photon-flclash/README.md)。
 - [x] 在 Windows VM 用相同 Dart 适配器连接既有 test 身份：取得内网地址并进入 tunnel ready，More IPv6 ping 2/3，首包超时；退出后后台、网卡、路由均为零，配置摘要与数据库文件身份保持不变。此项不是完整 FlClash 桌面或双 TUN 验收。
 - [x] 完整 Windows 统一窗口、真实原生构建及便携打包脚本通过；配置路径和多选持久化、六页查看与真实控件验收已通过，最终便携版已在已登录桌面打开并连接原有 test 身份。
 - [x] 新建首份配置、编辑 Photon 设置和离线授权导入接入 FlClash；两个前端共用后台的校验、权限保留和冲突检测。
