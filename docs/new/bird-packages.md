@@ -25,8 +25,12 @@ services.photon.birdPackage =
 ## Ubuntu
 
 [软件包流水线](../../.github/workflows/bird-ubuntu.yml) 为两版 Ubuntu 分别构建
-`amd64` 和 `arm64` `.deb`。发布流水线将安装包、对应源码及 SHA256 校验文件附在
-Photon Release 中。选择匹配系统版本和架构的文件，再用 APT 安装。
+`amd64` 和 `arm64` `.deb`。从 `bird2-photon-vN` 的 GitHub Release 下载匹配系统版本
+和架构的安装包、对应源码及 SHA256 校验文件。更早的包仍可在对应的 Photon Release 下载。
+
+发布时先更新 [`bird2-revision`](../../contrib/packaging/bird2-revision)，再从该提交创建并推送
+匹配的 `bird2-photon-vN` 标签。Debian 包版本为 `<Ubuntu 源包版本>+photonN`。
+同一 Ubuntu 源包上的补丁或打包改动需递增 `N`，采用更新的 Ubuntu 源包时也需创建新的发布标签。
 
 ```sh
 sha256sum -c ./bird2-photon-ubuntu-24.04-amd64.sha256

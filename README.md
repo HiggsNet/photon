@@ -49,16 +49,29 @@ authority/gossip 控制面，不配置 overlays、routing 或 firewall。详细�
 `update.sh` 会检测已有的 `photon-admin`：已安装 admin 的节点会自动一起更新，普通节点
 仍只更新普通组件。
 
-Windows 11 amd64 可下载 [v0.7.18 原生便携包](https://github.com/HiggsNet/photon/releases/download/v0.7.18/photon-v0.7.18-windows-amd64.zip)、[Photon-FlClash 安装版](https://github.com/HiggsNet/photon/releases/download/v0.7.18/photon-flclash-v0.7.18-windows-amd64-setup.exe) 或 [Photon-FlClash 便携包](https://github.com/HiggsNet/photon/releases/download/v0.7.18/photon-flclash-v0.7.18-windows-amd64.zip)。ZIP 需完整解压后运行，EXE 安装版按向导安装。原生客户端需管理员权限；Photon-FlClash 在连接时请求后台授权。原生客户端的首次配置、入网和升级步骤见 [Windows 使用说明](docs/photon-windows/README.zh-CN.txt)，Photon-FlClash 见 [客户端说明](app/photon-flclash/README.md)。
+独立管理各 Linux 组件时，可以通过 `--component` 指定升级对象。`photon` 仍可使用
+默认的最新 Linux 版本，另外两个组件使用明确的发布标签。对应版本发布后，从仓库运行：
+
+```bash
+contrib/update.sh --component photon
+contrib/update.sh --component photon-proxy --version proxy-v0.7.19
+contrib/update.sh --component photon-services --version services-v0.7.19
+```
+
+`--component photon` 保留已安装的 `photon-services`。Proxy 和 Services 仅安装指定的二进制，
+运行中的进程由现有服务管理器按各自安排重新加载。升级 Proxy 前，核对它与 daemon 的[目录和发布接口](docs/photon-proxy-v2.md#daemon-and-local-state)兼容性。
+省略 `--component` 时安装或更新原有整套 Linux 包。Ubuntu 的 [BIRD 补丁包](docs/new/bird-packages.md#ubuntu)继续通过 APT 独立管理。
+
+Windows 11 amd64 的独立发布使用 `windows-v` 标签，在 [GitHub Releases](https://github.com/HiggsNet/photon/releases) 提供原生客户端 ZIP、Photon-FlClash ZIP 和 EXE 安装版。上一次合并发布的下载仍可用：[v0.7.18 原生便携包](https://github.com/HiggsNet/photon/releases/download/v0.7.18/photon-v0.7.18-windows-amd64.zip)、[Photon-FlClash 安装版](https://github.com/HiggsNet/photon/releases/download/v0.7.18/photon-flclash-v0.7.18-windows-amd64-setup.exe) 和 [Photon-FlClash 便携包](https://github.com/HiggsNet/photon/releases/download/v0.7.18/photon-flclash-v0.7.18-windows-amd64.zip)。ZIP 需完整解压后运行，EXE 安装版按向导安装。原生客户端需管理员权限，Photon-FlClash 在连接时请求后台授权。操作步骤见 [Windows 使用说明](docs/photon-windows/README.zh-CN.txt) 和 [Photon-FlClash 客户端说明](app/photon-flclash/README.md)。
 
 便携包同时提供独立后台 `photon-windows.exe` 与原生界面 `photon-windows-gui.exe`。从原生界面启动并管理后台，升级时保留原有配置与数据库。
 
-正式 Release 提供原生客户端 ZIP、Photon-FlClash ZIP 和 EXE 安装版及各自的校验文件。需要测试源码快照时可手动运行 **Windows packages**。安装版提供开始菜单入口、可选桌面快捷方式及卸载入口，覆盖安装与卸载保留用户配置和身份。版本标签的 Release 流程会复用该构建，在检查通过后发布这些产物。FlClash 的本地构建和使用方式见 [客户端说明](app/photon-flclash/README.md)。
+各 Windows 包附带 SHA256 校验文件。需要测试源码快照时可手动运行 **Windows packages**。Photon-FlClash 安装版提供开始菜单入口、可选桌面快捷方式及卸载入口，覆盖安装与卸载保留用户配置和身份。
 
 其他安装方式：
 
 - **Docker**：`make docker-build` 构建基于 Ubuntu 24.04 的运行时镜像，镜像同时包含 `photon` 与 `photon-services`；真实数据面（IPsec/XFRM、BIRD、firewall、netns）仍需要 `--privileged --network host` 和兼容的宿主 Linux 内核。
-- **Nix**：`nix build .#photon` 构建软件包，`nix develop` 进入开发环境；NixOS 可导入 `nixosModules.default`，通过 `services.photon` 管理 daemon 和可选的 `photon-services` systemd 部署。
+- **Nix**：`nix build .#photon` 构建兼容整包，`nix build .#photon-daemon .#photon-services .#photon-proxy` 分别构建独立组件。NixOS 可导入 `nixosModules.default`，通过 `services.photon.package` 选择 daemon，通过 `services.photon.serviceDeployment.servicesPackage` 单独指定 `photon-services`。`nix develop` 进入开发环境。
 - **源码**：`make build`，产物在 `build/photon`。
 
 ## 快速开始
@@ -119,7 +132,10 @@ make check    # 格式化、vet、测试、CGO_ENABLED=0 构建
 
 常用 smoke：`make phase2-run-smoke`（双节点同步）、`make multi-node-smoke`（三节点传播）、`make chain-relay-smoke`（链式 relay）、`make observer-smoke`。真实数据面需要特权环境，是显式目标，例如 `sudo make ipsec-xfrm-smoke`、`sudo make bird-babel-smoke`。完整清单与适用场景见 [docs/new/testing.md](docs/new/testing.md)。
 
-发布流程见 `make release-check` / `make release-tag` / `make release-push`，tag 必须严格为 `v$(cat VERSION)`。
+Linux 的发布流程使用 `make release-check`、`make release-tag`、`make release-push`，标签必须严格为 `v$(cat VERSION)`。
+Windows 从要发布的提交创建并推送 `windows-vX.Y.Z` 标签，也可加 `-rc.N` 后缀发布预览版。
+Ubuntu BIRD 包使用独立的 `bird2-photon-vN` 标签，详见 [BIRD 补丁包说明](docs/new/bird-packages.md#ubuntu)。
+Proxy 和 Services 分别使用 `proxy-vX.Y.Z` 和 `services-vX.Y.Z` 标签，版本须与各自 `app/` 目录下的 `VERSION` 匹配。
 
 ## 当前限制
 

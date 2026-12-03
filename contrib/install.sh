@@ -6,6 +6,7 @@ repo="${PHOTON_GITHUB_REPOSITORY:-HiggsNet/photon}"
 version="${PHOTON_VERSION:-latest}"
 install_dir="${PHOTON_INSTALL_DIR:-/usr/local/bin}"
 service_dir="${PHOTON_SYSTEMD_DIR:-/etc/systemd/system}"
+component=bundle
 update_only=false
 install_service=true
 enable_service=false
@@ -16,10 +17,13 @@ usage() {
 	cat <<'EOF'
 Install Photon from a GitHub Release.
 
-Usage: install.sh [--version VERSION] [--install-dir DIR] [--admin] [--no-service] [--enable-service] [--skip-dependency-check] [--update]
+Usage: install.sh [--component NAME] [--version VERSION] [--install-dir DIR] [--admin] [--no-service] [--enable-service] [--skip-dependency-check] [--update]
 
 Options:
   --version VERSION   Release tag to install (default: latest)
+  --component NAME    bundle (default), photon, photon-services or photon-proxy
+                      photon installs the daemon without replacing photon-services
+                      photon-services and photon-proxy require an explicit version
   --install-dir DIR   Binary destination (default: /usr/local/bin)
   --admin             Also install the photon-admin command, configuration,
                       and photon-admin.service
@@ -108,6 +112,40 @@ EOF
 	echo "Runtime dependency check passed (BIRD ${bird_version})"
 }
 
+download_archive() {
+	echo "Downloading ${package} ${version} for ${os}/${arch}..."
+	curl -fL --retry 3 -o "${tmp_dir}/${archive}" "${base_url}/${archive}"
+	curl -fL --retry 3 -o "${tmp_dir}/${checksum}" "${base_url}/${checksum}"
+	(
+		cd "$tmp_dir"
+		sha256sum -c "$checksum"
+	)
+	tar -xzf "${tmp_dir}/${archive}" -C "$tmp_dir"
+}
+
+prepare_install_dir() {
+	if [ ! -e "$install_dir" ] && [ -w "$(dirname "$install_dir")" ]; then
+		mkdir -p "$install_dir"
+	fi
+	if [ -d "$install_dir" ] && [ -w "$install_dir" ]; then
+		install_sudo=false
+	elif command -v sudo >/dev/null 2>&1; then
+		sudo install -d "$install_dir"
+		install_sudo=true
+	else
+		echo "error: ${install_dir} is not writable; rerun as root or set PHOTON_INSTALL_DIR" >&2
+		return 1
+	fi
+}
+
+install_binary() {
+	if [ "$install_sudo" = true ]; then
+		sudo install -m 0755 "$1" "${install_dir}/$2"
+	else
+		install -m 0755 "$1" "${install_dir}/$2"
+	fi
+}
+
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 		--version)
@@ -118,6 +156,11 @@ while [ "$#" -gt 0 ]; do
 		--install-dir)
 			[ "$#" -ge 2 ] || { echo "error: --install-dir needs a value" >&2; exit 2; }
 			install_dir=$2
+			shift 2
+			;;
+		--component)
+			[ "$#" -ge 2 ] || { echo "error: --component needs a value" >&2; exit 2; }
+			component=$2
 			shift 2
 			;;
 		--admin)
@@ -152,9 +195,35 @@ while [ "$#" -gt 0 ]; do
 	esac
 done
 
+case "$component" in
+	bundle|photon) package=photon ;;
+	photon-services|photon-proxy)
+		package=$component
+		if [ "$install_admin" = true ] || [ "$enable_service" = true ]; then
+			echo "error: --admin and --enable-service apply to the Photon daemon" >&2
+			exit 2
+		fi
+		if [ "$version" = latest ]; then
+			echo "error: ${component} requires an explicit --version" >&2
+			exit 2
+		fi
+		prefix=${component#photon-}
+		case "$version" in
+			"$prefix"-v*) ;;
+			v*) version="${prefix}-${version}" ;;
+			*) version="${prefix}-v${version}" ;;
+		esac
+		if ! printf '%s\n' "$version" | grep -Eq "^${prefix}-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$"; then
+			echo "error: expected a ${prefix}-vX.Y.Z release tag or its version number" >&2
+			exit 2
+		fi
+		;;
+	*) echo "error: unknown component: $component" >&2; exit 2 ;;
+esac
+
 # update.sh should preserve an existing dual-role installation even when the
 # operator does not need to repeat --admin on every upgrade.
-if [ "$update_only" = true ] && [ -x "${install_dir}/photon-admin" ]; then
+if [ "$package" = photon ] && [ "$update_only" = true ] && [ -x "${install_dir}/photon-admin" ]; then
 	install_admin=true
 fi
 
@@ -178,58 +247,78 @@ case "$(uname -m)" in
 	*) echo "error: unsupported architecture: $(uname -m)" >&2; exit 1 ;;
 esac
 
-case "$skip_dependency_check" in
-	true) ;;
-	false) check_runtime_dependencies ;;
-	*)
-		echo "error: PHOTON_SKIP_DEPENDENCY_CHECK must be true or false" >&2
-		exit 2
-		;;
-esac
+if [ "$package" = photon ]; then
+	case "$skip_dependency_check" in
+		true) ;;
+		false) check_runtime_dependencies ;;
+		*)
+			echo "error: PHOTON_SKIP_DEPENDENCY_CHECK must be true or false" >&2
+			exit 2
+			;;
+	esac
+fi
 
 if [ "$version" = latest ]; then
 	latest_url=$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest")
 	version=${latest_url##*/}
-	[ -n "$version" ] && [ "$version" != latest ] || {
-		echo "error: could not determine the latest release tag" >&2
-		exit 1
-	}
+	case "$version" in
+		v[0-9]*) ;;
+		*) echo "error: could not determine the latest Linux release tag" >&2; exit 1 ;;
+	esac
 fi
 
-case "$version" in
-	v*) ;;
-	*) version="v${version}" ;;
-esac
+if [ "$package" = photon ]; then
+	case "$version" in
+		v*) ;;
+		*) version="v${version}" ;;
+	esac
+	archive_version=$version
+else
+	archive_version=${version#*-}
+fi
+
+archive_dir="${package}-${archive_version}-${os}-${arch}"
+archive="${archive_dir}.tar.gz"
+checksum="${package}-${os}-${arch}.sha256"
+base_url="https://github.com/${repo}/releases/download/${version}"
+tmp_dir=$(mktemp -d)
+trap 'rm -rf "$tmp_dir"' EXIT HUP INT TERM
+
+if [ "$package" != photon ]; then
+	download_archive
+	binary="${tmp_dir}/${archive_dir}/${package}"
+	[ -x "$binary" ] || { echo "error: release archive does not contain ${package}" >&2; exit 1; }
+	if [ "$update_only" = true ] && [ -x "${install_dir}/${package}" ] && cmp -s "$binary" "${install_dir}/${package}"; then
+		echo "${package} ${version} is already installed"
+	else
+		prepare_install_dir
+		install_binary "$binary" "$package"
+		echo "Installed ${package} ${version} to ${install_dir}"
+	fi
+	exit 0
+fi
 
 already_current=false
-if [ "$update_only" = true ] && command -v photon >/dev/null 2>&1 && command -v photon-services >/dev/null 2>&1 && { [ "$install_admin" = false ] || [ -x "${install_dir}/photon-admin" ]; }; then
-	current=$(photon version 2>/dev/null | sed -n '1s/^photon //p')
+if [ "$update_only" = true ] && [ -x "${install_dir}/photon" ] \
+	&& { [ "$component" = photon ] || [ -x "${install_dir}/photon-services" ]; } \
+	&& { [ "$install_admin" = false ] || [ -x "${install_dir}/photon-admin" ]; }; then
+	current=$("${install_dir}/photon" version 2>/dev/null | sed -n '1s/^photon //p')
 	if [ "$current" = "$version" ]; then
 		already_current=true
 	fi
 fi
 
-archive="photon-${version}-${os}-${arch}.tar.gz"
-checksum="photon-${os}-${arch}.sha256"
-base_url="https://github.com/${repo}/releases/download/${version}"
-tmp_dir=$(mktemp -d)
-trap 'rm -rf "$tmp_dir"' EXIT HUP INT TERM
-
 if [ "$already_current" = false ]; then
-	echo "Downloading photon ${version} for ${os}/${arch}..."
-	curl -fL --retry 3 -o "${tmp_dir}/${archive}" "${base_url}/${archive}"
-	curl -fL --retry 3 -o "${tmp_dir}/${checksum}" "${base_url}/${checksum}"
-	(
-		cd "$tmp_dir"
-		sha256sum -c "$checksum"
-	)
-	tar -xzf "${tmp_dir}/${archive}" -C "$tmp_dir"
-	binary="${tmp_dir}/photon-${version}-${os}-${arch}/photon"
-	services_binary="${tmp_dir}/photon-${version}-${os}-${arch}/photon-services"
+	download_archive
+	binary="${tmp_dir}/${archive_dir}/photon"
+	services_binary="${tmp_dir}/${archive_dir}/photon-services"
 	[ -x "$binary" ] || { echo "error: release archive does not contain photon" >&2; exit 1; }
-	[ -x "$services_binary" ] || { echo "error: release archive does not contain photon-services" >&2; exit 1; }
+	if [ "$component" = bundle ] && [ ! -x "$services_binary" ]; then
+		echo "error: release archive does not contain photon-services" >&2
+		exit 1
+	fi
 	if [ "$install_admin" = true ]; then
-		archive_admin_wrapper="${tmp_dir}/photon-${version}-${os}-${arch}/photon-admin"
+		archive_admin_wrapper="${tmp_dir}/${archive_dir}/photon-admin"
 		admin_wrapper="${tmp_dir}/photon-admin"
 		if [ -f "$archive_admin_wrapper" ]; then
 			cp "$archive_admin_wrapper" "$admin_wrapper"
@@ -241,30 +330,18 @@ if [ "$already_current" = false ]; then
 		fi
 	fi
 
-	if [ -d "$install_dir" ] && [ -w "$install_dir" ]; then
-		install -m 0755 "$binary" "${install_dir}/photon"
-		[ "$install_admin" = false ] || install -m 0755 "$admin_wrapper" "${install_dir}/photon-admin"
-		install -m 0755 "$services_binary" "${install_dir}/photon-services"
-	elif [ ! -e "$install_dir" ] && [ -w "$(dirname "$install_dir")" ]; then
-		mkdir -p "$install_dir"
-		install -m 0755 "$binary" "${install_dir}/photon"
-		[ "$install_admin" = false ] || install -m 0755 "$admin_wrapper" "${install_dir}/photon-admin"
-		install -m 0755 "$services_binary" "${install_dir}/photon-services"
-	elif command -v sudo >/dev/null 2>&1; then
-		sudo install -d "$install_dir"
-		sudo install -m 0755 "$binary" "${install_dir}/photon"
-		[ "$install_admin" = false ] || sudo install -m 0755 "$admin_wrapper" "${install_dir}/photon-admin"
-		sudo install -m 0755 "$services_binary" "${install_dir}/photon-services"
-	else
-		echo "error: ${install_dir} is not writable; rerun as root or set PHOTON_INSTALL_DIR" >&2
-		exit 1
-	fi
-
+	prepare_install_dir
+	install_binary "$binary" photon
+	installed=photon
 	if [ "$install_admin" = true ]; then
-		echo "Installed photon ${version}, photon-admin, and photon-services to ${install_dir}"
-	else
-		echo "Installed photon ${version} and photon-services to ${install_dir}"
+		install_binary "$admin_wrapper" photon-admin
+		installed="${installed}, photon-admin"
 	fi
+	if [ "$component" = bundle ]; then
+		install_binary "$services_binary" photon-services
+		installed="${installed}, photon-services"
+	fi
+	echo "Installed ${installed} from ${version} to ${install_dir}"
 	"${install_dir}/photon" version
 else
 	echo "photon ${version} is already installed"
@@ -305,7 +382,7 @@ fi
 
 if [ "$install_service" = true ]; then
 	service_source="${tmp_dir}/photon.service"
-	archive_service="${tmp_dir}/photon-${version}-${os}-${arch}/photon.service"
+	archive_service="${tmp_dir}/${archive_dir}/photon.service"
 	if [ -f "$archive_service" ]; then
 		cp "$archive_service" "$service_source.source"
 	elif ! curl -fsL --retry 3 -o "$service_source.source" \
@@ -319,7 +396,7 @@ if [ "$install_service" = true ]; then
 		"$service_source.source" > "$service_source"
 	if [ "$install_admin" = true ]; then
 		admin_service_source="${tmp_dir}/photon-admin.service"
-		archive_admin_service="${tmp_dir}/photon-${version}-${os}-${arch}/photon-admin.service"
+		archive_admin_service="${tmp_dir}/${archive_dir}/photon-admin.service"
 		if [ -f "$archive_admin_service" ]; then
 			cp "$archive_admin_service" "$admin_service_source.source"
 		elif ! curl -fsL --retry 3 -o "$admin_service_source.source" \

@@ -1,12 +1,15 @@
 name: Ubuntu BIRD packages
 
 on:
-  workflow_call:
+  push:
+    tags:
+      - 'bird2-photon-v[0-9]*'
   workflow_dispatch:
   pull_request:
     paths:
       - .github/workflows/bird-ubuntu.yml
       - contrib/packaging/build-bird2-ubuntu.sh
+      - contrib/packaging/bird2-revision
       - patches/bird2-babel-hysteresis.patch
 
 permissions:
@@ -26,6 +29,17 @@ jobs:
           - { ubuntu: '26.04', runner: ubuntu-26.04-arm, arch: arm64 }
     steps:
       - uses: actions/checkout@v4
+
+      - name: Validate release tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          revision=$(<contrib/packaging/bird2-revision)
+          if [[ ! $revision =~ ^[1-9][0-9]*$ || $GITHUB_REF_NAME != "bird2-photon-v$revision" ]]; then
+            echo "Release tag must be bird2-photon-vN, with a positive N from contrib/packaging/bird2-revision" >&2
+            exit 1
+          fi
 
       - name: Install BIRD build dependencies
         run: |
@@ -70,3 +84,27 @@ jobs:
           path: |
             dist/bird2-photon-ubuntu-${{ matrix.ubuntu }}-source.tar.gz
             dist/bird2-photon-ubuntu-${{ matrix.ubuntu }}-source.sha256
+
+  release:
+    name: Publish Ubuntu BIRD release
+    if: startsWith(github.ref, 'refs/tags/bird2-photon-v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: photon-bird2-*
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          make_latest: 'false'
+          body: 'Ubuntu 24.04 和 26.04 的 amd64/arm64 BIRD 补丁包、对应源码和 SHA256 校验文件见附件。'
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.deb
+            dist/*.tar.gz
+            dist/*.sha256

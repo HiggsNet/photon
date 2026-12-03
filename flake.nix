@@ -31,39 +31,63 @@
               && !(pkgs.lib.hasInfix "/dist" path)
               && !(pkgs.lib.hasSuffix "/result" path);
           };
-          photon = pkgs.buildGoModule {
-            pname = "photon";
-            inherit version;
-            src = cleanSrc;
-            vendorHash = "sha256-pkfdlxgI69+IalTVd7PIte44NmNSwK9It/xUS8Wp0FY=";
+          mkPackage =
+            {
+              pname,
+              version,
+              subPackages,
+              ldflags ? [ ],
+            }:
+            pkgs.buildGoModule {
+              inherit
+                pname
+                version
+                subPackages
+                ldflags
+                ;
+              src = cleanSrc;
+              vendorHash = "sha256-pkfdlxgI69+IalTVd7PIte44NmNSwK9It/xUS8Wp0FY=";
+              # CI and Make run unit and root smoke tests separately.
+              doCheck = false;
 
-            subPackages = [
-              "app/photon"
-              "app/photon-services"
-            ];
-            # Unit and root smoke tests are run explicitly by CI/Make targets.
-            # Nix packaging only needs to compile the installable binaries.
-            doCheck = false;
-
-            ldflags = [
-              "-X main.buildCommit=${self.shortRev or "unknown"}"
-              "-X main.buildDescribe=v${version}"
-              "-X main.buildDirty=${if self ? rev then "false" else "true"}"
-              "-X main.buildTime=unknown"
-            ];
-
-            meta = {
-              description = "Trust-first network configuration control plane";
-              homepage = "https://github.com/HiggsNet/photon";
-              license = pkgs.lib.licenses.mit;
-              mainProgram = "photon";
-              platforms = pkgs.lib.platforms.linux;
+              meta = {
+                description = "Trust-first network configuration control plane";
+                homepage = "https://github.com/HiggsNet/photon";
+                license = pkgs.lib.licenses.mit;
+                mainProgram = pname;
+                platforms = pkgs.lib.platforms.linux;
+              };
             };
-          };
+          photonPackage =
+            subPackages:
+            mkPackage {
+              pname = "photon";
+              inherit version subPackages;
+              ldflags = [
+                "-X main.buildCommit=${self.shortRev or "unknown"}"
+                "-X main.buildDescribe=v${version}"
+                "-X main.buildDirty=${if self ? rev then "false" else "true"}"
+                "-X main.buildTime=unknown"
+              ];
+            };
+          photon = photonPackage [
+            "app/photon"
+            "app/photon-services"
+          ];
+          component =
+            name:
+            mkPackage {
+              pname = name;
+              version = pkgs.lib.removeSuffix "\n" (builtins.readFile (./app + "/${name}/VERSION"));
+              subPackages = [ "app/${name}" ];
+            };
         in
         {
           default = photon;
           photon = photon;
+          photon-daemon = photonPackage [ "app/photon" ];
+          photon-services = component "photon-services";
+          photon-proxy = component "photon-proxy";
           bird2-photon = pkgs.callPackage ./nix/bird2-photon.nix { };
         }
       );
@@ -113,7 +137,7 @@
           generatedServiceManifestRestartTriggers = lib.optional (
             deploymentCfg.configFile == null && deploymentCfg.settings != { }
           ) generatedServiceManifest;
-          photonServices = lib.getExe' deploymentCfg.package "photon-services";
+          photonServices = lib.getExe' deploymentCfg.servicesPackage "photon-services";
           photonCLI = lib.getExe deploymentCfg.package;
           dockerCLI = lib.getExe deploymentCfg.dockerPackage;
           networkComposeFile = "${deploymentCfg.outputDirectory}/networks/docker-compose.yml";
@@ -435,7 +459,14 @@
                 type = lib.types.package;
                 default = cfg.package;
                 defaultText = lib.literalExpression "config.services.photon.package";
-                description = "Package providing photon and photon-services.";
+                description = "Package providing the Photon CLI for service deployment.";
+              };
+
+              servicesPackage = lib.mkOption {
+                type = lib.types.package;
+                default = deploymentCfg.package;
+                defaultText = lib.literalExpression "config.services.photon.serviceDeployment.package";
+                description = "Package providing photon-services. Set this to pin the service deployment tool separately from the Photon CLI.";
               };
 
               configFile = lib.mkOption {

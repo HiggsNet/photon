@@ -14,9 +14,11 @@ case "$ID:$VERSION_CODENAME" in
 esac
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-photon_version=$(<"$repo/VERSION")
-# Keep any release-candidate separator inside the Debian revision.
-photon_version=${photon_version//-/\~}
+revision=$(<"$repo/contrib/packaging/bird2-revision")
+if [[ ! $revision =~ ^[1-9][0-9]*$ ]]; then
+  printf 'Expected a positive integer in contrib/packaging/bird2-revision.\n' >&2
+  exit 2
+fi
 mkdir -p "$1"
 output=$(cd "$1" && pwd)
 work=$(mktemp -d)
@@ -33,7 +35,7 @@ fi
 source_dsc=${sources[0]}
 source_version=${source_dsc#bird2_}
 source_version=${source_version%.dsc}
-package_version="$source_version+photon$photon_version"
+package_version="$source_version+photon$revision"
 
 dpkg-source -x "$source_dsc" bird2
 cd bird2

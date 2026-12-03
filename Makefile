@@ -20,12 +20,15 @@ RELEASE_REMOTE ?= origin
 RELEASE_VERSION := $(shell tr -d '\r\n' < VERSION 2>/dev/null)
 RELEASE_TAG := v$(RELEASE_VERSION)
 GIT_COMMIT := $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
-GIT_DESCRIBE := $(shell git describe --tags --always --dirty 2>/dev/null || echo unknown)
+GIT_DESCRIBE := $(shell git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo unknown)
 GIT_DIRTY := $(shell test -n "$$(git status --porcelain 2>/dev/null)" && echo true || echo false)
 BUILD_TIME := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+WINDOWS_PACKAGE_VERSION ?= snapshot-$(GIT_COMMIT)
 
 # Build flags
-LDFLAGS := -s -w -X main.buildCommit=$(GIT_COMMIT) -X main.buildDescribe=$(GIT_DESCRIBE) -X main.buildDirty=$(GIT_DIRTY) -X main.buildTime=$(BUILD_TIME)
+BUILD_LDFLAGS := -s -w -X main.buildCommit=$(GIT_COMMIT) -X main.buildDirty=$(GIT_DIRTY) -X main.buildTime=$(BUILD_TIME)
+LDFLAGS := $(BUILD_LDFLAGS) -X main.buildDescribe=$(GIT_DESCRIBE)
+WINDOWS_LDFLAGS := $(BUILD_LDFLAGS) -X main.buildDescribe=$(WINDOWS_PACKAGE_VERSION)
 CGO_ENABLED := 0
 GO_ENV := GOCACHE=$(GO_CACHE) GOMODCACHE=$(GO_MOD_CACHE) CGO_ENABLED=$(CGO_ENABLED)
 WINDOWS_GO_MOD_CACHE ?= /tmp/photon-windows-gomodcache
@@ -113,6 +116,7 @@ photon-flclash-build:
 	MSYS2_ARG_CONV_EXCL='*' powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$$win_script" \
 		-Checkout "$$win_build\photon-flclash\upstream" \
 		-BackendDirectory "$$win_build\windows-amd64" \
+		-PackageVersion "$(WINDOWS_PACKAGE_VERSION)" \
 		-ArchivePath "$$win_build\photon-flclash\dist\photon-flclash-windows-amd64.zip" "$$@"
 
 .PHONY: photon-flclash-installer
@@ -128,12 +132,12 @@ photon-flclash-installer: photon-flclash-build
 		-Archive "$$win_build\photon-flclash\dist\photon-flclash-windows-amd64.zip" \
 		-Checksum "$$win_build\photon-flclash\dist\photon-flclash-windows-amd64.zip.sha256" \
 		-OutputPath "$$win_build\photon-flclash\dist\photon-flclash-windows-amd64-setup.exe" \
-		-PackageVersion "$(RELEASE_VERSION)"
+		-PackageVersion "$(WINDOWS_PACKAGE_VERSION)"
 
 photon-windows-cross-build:
 	@mkdir -p "$(BUILD_DIR)/windows-amd64"
-	$(WINDOWS_AMD64_GO_ENV) $(GO) build -ldflags "$(LDFLAGS)" -o "$(BUILD_DIR)/windows-amd64/$(PHOTON_WINDOWS_BINARY_NAME)" $(PHOTON_WINDOWS_MAIN_PACKAGE)
-	$(WINDOWS_AMD64_GO_ENV) $(GO) build -ldflags "$(LDFLAGS)" -o "$(BUILD_DIR)/windows-amd64/$(PHOTON_WINDOWS_GUI_BINARY_NAME)" $(PHOTON_WINDOWS_GUI_MAIN_PACKAGE)
+	$(WINDOWS_AMD64_GO_ENV) $(GO) build -ldflags "$(WINDOWS_LDFLAGS)" -o "$(BUILD_DIR)/windows-amd64/$(PHOTON_WINDOWS_BINARY_NAME)" $(PHOTON_WINDOWS_MAIN_PACKAGE)
+	$(WINDOWS_AMD64_GO_ENV) $(GO) build -ldflags "$(WINDOWS_LDFLAGS)" -o "$(BUILD_DIR)/windows-amd64/$(PHOTON_WINDOWS_GUI_BINARY_NAME)" $(PHOTON_WINDOWS_GUI_MAIN_PACKAGE)
 	$(WINDOWS_AMD64_GO_ENV) $(GO) build ./internal/photonwindows ./internal/photonclient/ike ./internal/photonclient/esp ./pkg/core/host ./pkg/core/state ./pkg/core/zone ./pkg/core/gossip ./pkg/crypto ./pkg/routing ./pkg/transport/ipsec
 	@echo "Cross-built backend and GUI: $(BUILD_DIR)/windows-amd64/"
 
@@ -188,7 +192,7 @@ docker-run-example:
 nix-build:
 	nix build .#photon
 
-# Release flow: first make release-check, then make release-tag, then
+# Linux release flow: first make release-check, then make release-tag, then
 # make release-push. Neither target commits nor pushes the current branch.
 release-check:
 	@test -n "$(RELEASE_VERSION)" || { echo "VERSION is empty or missing" >&2; exit 1; }

@@ -1,9 +1,9 @@
-name: Release
+name: Linux release
 
 on:
   push:
     tags:
-      - "v*"
+      - "v[0-9]*"
   workflow_dispatch:
 
 permissions:
@@ -21,14 +21,6 @@ jobs:
           cache: true
       - run: go test ./...
       - run: go vet ./...
-
-  windows:
-    name: Build and test both Windows clients
-    uses: ./.github/workflows/windows.yml
-
-  bird-ubuntu:
-    name: Build patched BIRD for Ubuntu
-    uses: ./.github/workflows/bird-ubuntu.yml
 
   build:
     name: Build linux-${{ matrix.goarch }}
@@ -75,7 +67,8 @@ jobs:
           version=snapshot
           if [ "${GITHUB_REF_TYPE:-}" = tag ]; then version="$GITHUB_REF_NAME"; fi
           commit="$(git rev-parse --short=12 HEAD)"
-          describe="$(git describe --tags --always --dirty)"
+          describe="$(git describe --tags --match 'v[0-9]*' --always --dirty)"
+          if [ "$version" != snapshot ]; then describe="$version"; fi
           dirty="false"
           if [ -n "$(git status --porcelain)" ]; then dirty="true"; fi
           built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -140,7 +133,8 @@ jobs:
           version=snapshot
           if [ "${GITHUB_REF_TYPE:-}" = tag ]; then version="$GITHUB_REF_NAME"; fi
           commit="$(git rev-parse --short=12 HEAD)"
-          describe="$(git describe --tags --always --dirty)"
+          describe="$(git describe --tags --match 'v[0-9]*' --always --dirty)"
+          if [ "$version" != snapshot ]; then describe="$version"; fi
           dirty="false"
           if [ -n "$(git status --porcelain)" ]; then dirty="true"; fi
           built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -178,7 +172,7 @@ jobs:
 
   docker-manifest:
     name: Publish Docker manifest
-    needs: [docker, tests, windows]
+    needs: [docker, tests]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -233,9 +227,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     needs:
       - tests
-      - windows
       - build
-      - bird-ubuntu
       - docker-manifest
     runs-on: ubuntu-latest
     permissions:
@@ -246,7 +238,7 @@ jobs:
       - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: photon-*
+          pattern: photon-linux-*
           path: dist
           merge-multiple: true
 
@@ -257,7 +249,7 @@ jobs:
           if [ -f "$notes" ]; then
             cp "$notes" dist/RELEASE_NOTES.md
           else
-            printf '%s\n' 'Linux amd64/arm64、Windows 原生客户端、Photon-FlClash amd64 安装包及 SHA256 校验文件见附件。' '含 -rc.N 的版本为预发布，不更新正式版或 Docker latest。' > dist/RELEASE_NOTES.md
+            printf '%s\n' 'Linux amd64/arm64 安装包及 SHA256 校验文件见附件。' '含 -rc.N 的版本为预发布，不更新正式版或 Docker latest。' > dist/RELEASE_NOTES.md
           fi
 
       - name: Publish release
@@ -266,9 +258,7 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           make_latest: ${{ contains(github.ref_name, '-') && 'false' || 'true' }}
           body_path: dist/RELEASE_NOTES.md
+          fail_on_unmatched_files: true
           files: |
             dist/*.tar.gz
-            dist/*.zip
-            dist/*.exe
-            dist/*.deb
             dist/*.sha256

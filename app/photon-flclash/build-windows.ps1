@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory=$true, ParameterSetName='Directory')][string]$OutputDirectory,
     [Parameter(Mandatory=$true, ParameterSetName='Archive')][string]$ArchivePath,
     [string]$SigningCertificateThumbprint = $env:PHOTON_FLCLASH_SIGNING_THUMBPRINT,
-    [string]$PackageVersion = ('v' + (Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../VERSION') -Raw).Trim())
+    [string]$PackageVersion = 'snapshot'
 )
 $ErrorActionPreference = 'Stop'
 if ($PackageVersion -notmatch '^[0-9A-Za-z][0-9A-Za-z.+-]{0,79}$') { throw 'Invalid package version' }

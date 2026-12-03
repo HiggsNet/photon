@@ -1,0 +1,93 @@
+name: Linux component releases
+
+on:
+  push:
+    tags:
+      - 'proxy-v[0-9]*'
+      - 'services-v[0-9]*'
+
+permissions:
+  contents: read
+
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04
+    outputs:
+      component: ${{ steps.release.outputs.component }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate component release tag
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! $GITHUB_REF_NAME =~ ^(proxy|services)-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]; then
+            echo "Expected proxy-vX.Y.Z or services-vX.Y.Z, optionally followed by -rc.N" >&2
+            exit 1
+          fi
+          name=${BASH_REMATCH[1]}
+          component="photon-$name"
+          version=$(<"app/$component/VERSION")
+          if [[ $GITHUB_REF_NAME != "$name-v$version" ]]; then
+            echo "Release tag must match $name-v$version" >&2
+            exit 1
+          fi
+          echo "component=$component" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: metadata
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    env:
+      COMPONENT: ${{ needs.metadata.outputs.component }}
+      GOARCH: ${{ matrix.arch }}
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Test and build package
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test "./app/$COMPONENT"
+          if [[ $COMPONENT == photon-proxy ]]; then go test ./internal/photonproxy; fi
+          archive="$COMPONENT-${GITHUB_REF_NAME#*-}-linux-$GOARCH"
+          mkdir -p "dist/$archive"
+          go build -trimpath -o "dist/$archive/$COMPONENT" "./app/$COMPONENT"
+          cd dist
+          tar -czf "$archive.tar.gz" "$archive"
+          sha256sum "$archive.tar.gz" > "$COMPONENT-linux-$GOARCH.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.metadata.outputs.component }}-linux-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          make_latest: 'false'
+          prerelease: ${{ contains(github.ref_name, '-rc.') }}
+          body: 'Linux amd64/arm64 独立组件包和 SHA256 校验文件。'
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.tar.gz
+            dist/*.sha256
