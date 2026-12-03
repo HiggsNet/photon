@@ -11,8 +11,7 @@ import (
 const (
 	DefaultPort           = 33434
 	DefaultWindow         = 5 * 60
-	DefaultMaxMessage     = 1200 // conservative datagram budget; IPv6 + NAT + tunnel safe
-	DefaultDatagramBudget = 1200 // alias for clarity in new code
+	DefaultDatagramBudget = 1200 // conservative UDP budget for IPv6, NAT and tunnels
 	WireVersion           = 1
 )
 

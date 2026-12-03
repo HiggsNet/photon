@@ -160,16 +160,12 @@ func (d *Daemon) Run(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	pulls := corehost.NewObjectPullDriver(corehost.TCPClientConfig{
-		Client:    objectPullClient{routes: packet.outboundRoutes},
-		Discovery: driver.GossipPeerDiscoveryInput,
-	})
 	tcpConfig := corehost.TCPConfig{
 		Listener: gossipListener{packet},
 		Dial: func(ctx context.Context, addr string) (net.Conn, error) {
 			return packet.outboundRoutes.dialObjectPull(ctx, net.Dialer{Timeout: 1500 * time.Millisecond, KeepAlive: 30 * time.Second}, addr)
 		},
-		ObjectPull: pulls,
+		Short: corehost.TCPClientConfig{Client: objectPullClient{routes: packet.outboundRoutes}},
 	}
 	if err := driver.StartTCP(ctx, tcpConfig); err != nil {
 		return err

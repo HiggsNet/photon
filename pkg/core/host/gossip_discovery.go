@@ -52,13 +52,25 @@ func (driver *GossipDriver) GossipPeerDiscoveryInput(peerID string) GossipDiscov
 }
 
 func (driver *GossipDriver) gossipDiscoveryInput(peerID string, endpoints bool) GossipDiscoveryInput {
-	var input GossipDiscoveryInput
 	if driver == nil {
-		return input
+		return GossipDiscoveryInput{}
 	}
 	driver.mu.RLock()
 	config := driver.gossipConfig
 	driver.mu.RUnlock()
+	return readGossipDiscoveryInput(driver.gossipState, config, peerID, endpoints)
+}
+
+// ReadGossipPeerDiscovery reads one peer's discovery data without a running driver.
+func ReadGossipPeerDiscovery(store GossipStateStore, config GossipDriverConfig, peerID string) GossipDiscoveryInput {
+	if peerID == "" {
+		return GossipDiscoveryInput{}
+	}
+	return readGossipDiscoveryInput(store, config, peerID, true)
+}
+
+func readGossipDiscoveryInput(store GossipStateStore, config GossipDriverConfig, peerID string, endpoints bool) GossipDiscoveryInput {
+	var input GossipDiscoveryInput
 	input.LocalPeerID = config.PeerID
 	if endpoints && peerID == "" {
 		discovery := cloneGossipDriverConfig(config).Discovery
@@ -68,14 +80,14 @@ func (driver *GossipDriver) gossipDiscoveryInput(peerID string, endpoints bool) 
 	} else if addr, ok := config.Discovery.Bootstrap[peerID]; endpoints && ok {
 		input.Bootstrap = cloneBootstrapPeers(map[string]*net.UDPAddr{peerID: addr})
 	}
-	if driver.gossipState == nil {
+	if store == nil {
 		return input
 	}
 	var view *corestate.DiscoveryView
 	if endpoints {
-		view = driver.gossipState.ReadDiscoveryRecords(peerID, gossip.EndpointRecordKeyPrefix)
+		view = store.ReadDiscoveryRecords(peerID, gossip.EndpointRecordKeyPrefix)
 	} else {
-		view = driver.gossipState.ReadPeerAuthorization(peerID)
+		view = store.ReadPeerAuthorization(peerID)
 	}
 	if view != nil {
 		input.ManagedZone = view.ManagedZone

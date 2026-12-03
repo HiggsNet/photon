@@ -265,14 +265,12 @@ func recoveryPullZones(ctx context.Context, paths []zone.ZonePath, peerID string
 		return errors.New("common state is not initialized")
 	}
 	driverConfig := gossipDriverConfig(config, view.State, newAppLogger(config))
-	gossipDriver := corehost.NewGossipDriver(corehost.NewClock(time.Now), corehost.DefaultEventBuffer, state.Common, driverConfig)
-	defer gossipDriver.Stop()
-
 	deadline := time.Now().Add(timeout)
-	pullExecutor := corehost.NewObjectPullDriver(corehost.TCPClientConfig{
-		Client:    photonlinux.GossipObjectPullClient{},
-		Discovery: gossipDriver.GossipPeerDiscoveryInput,
-		Now:       time.Now,
+	pullClient := corehost.NewTCPObjectPullClient(corehost.TCPClientConfig{
+		Client: photonlinux.GossipObjectPullClient{},
+		Discovery: func(peerID string) corehost.GossipDiscoveryInput {
+			return corehost.ReadGossipPeerDiscovery(state.Common, driverConfig, peerID)
+		},
 	})
 	results := make([]*corestate.ApplyResult, 0, len(paths))
 	// Commit each ancestor before validating its child. An interrupted chain
@@ -284,7 +282,7 @@ func recoveryPullZones(ctx context.Context, paths []zone.ZonePath, peerID string
 		default:
 		}
 		pullCtx, cancel := context.WithDeadline(ctx, deadline)
-		completion := pullExecutor.PullObject(pullCtx, gossip.StartObjectPullAction{PeerID: peerID, Zone: path})
+		completion := pullClient.PullObject(pullCtx, gossip.StartObjectPullAction{PeerID: peerID, Zone: path})
 		cancel()
 		if completion.Err != nil {
 			return fmt.Errorf("recover %s from %s: %w", path, peerID, completion.Err)

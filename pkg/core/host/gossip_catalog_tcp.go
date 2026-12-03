@@ -65,7 +65,7 @@ func (p *tcpTransport) canPullCatalog(peerID string) bool {
 
 // A nil event requests a UDP retry on the driver loop, where the request and
 // round can still be checked. Protocol or authentication failures fail the round.
-func (pulls *ObjectPullDriver) pullCatalog(round *objectPullRound, job *catalogPullRequest) gossip.SyncEvent {
+func (pulls *objectPullDriver) pullCatalog(round *objectPullRound, job *catalogPullRequest) gossip.SyncEvent {
 	peerID := job.outbound.PeerID
 	cursor := job.outbound.Message.FetchCatalogPage.Cursor
 	var session *tcpSession
@@ -74,7 +74,7 @@ func (pulls *ObjectPullDriver) pullCatalog(round *objectPullRound, job *catalogP
 		session = round.bootstrapConnection()
 		if session == nil {
 			var err error
-			session, err = pulls.transport.tcpForRead().dialBootstrap(round, peerID)
+			session, err = pulls.tcp.dialBootstrap(round, peerID)
 			if err != nil {
 				return pulls.catalogError(peerID, cursor, "", fmt.Errorf("auto-join TLS: %w", err))
 			}
@@ -87,9 +87,9 @@ func (pulls *ObjectPullDriver) pullCatalog(round *objectPullRound, job *catalogP
 	ctx, cancel := context.WithDeadline(round.ctx, deadline)
 	defer cancel()
 	request := &gossip.ObjectPullRequest{Type: gossip.ObjectPullCatalogPage, Cursor: cursor}
-	reply, result, err := pulls.transport.exchangeTCP(ctx, peerID, request, session)
+	reply, result, err := pulls.tcp.exchangeTCP(ctx, peerID, request, session)
 	if err == nil && reply != nil && reply.OK && reply.CatalogPage != nil && reply.Snapshot == nil {
-		pulls.log(slog.LevelDebug, "tcp_catalog_page", peerID, "catalog_page", nil, map[string]any{"cursor": cursor, "transport": result.path})
+		pulls.driver.logGossip(slog.LevelDebug, "tcp_catalog_page", peerID, "catalog_page", nil, map[string]any{"cursor": cursor, "transport": result.path})
 		return &gossip.CatalogPageReceivedEvent{PeerID: peerID, Page: reply.CatalogPage}
 	}
 	if !job.bootstrap && (result.path == "" || errors.Is(err, context.DeadlineExceeded)) {
@@ -104,7 +104,7 @@ func (pulls *ObjectPullDriver) pullCatalog(round *objectPullRound, job *catalogP
 	return pulls.catalogError(peerID, cursor, result.path, err)
 }
 
-func (pulls *ObjectPullDriver) catalogError(peerID, cursor, transport string, err error) gossip.SyncEvent {
-	pulls.log(slog.LevelDebug, "tcp_catalog_page_failed", peerID, "catalog_page", err, map[string]any{"cursor": cursor, "transport": transport})
+func (pulls *objectPullDriver) catalogError(peerID, cursor, transport string, err error) gossip.SyncEvent {
+	pulls.driver.logGossip(slog.LevelDebug, "tcp_catalog_page_failed", peerID, "catalog_page", err, map[string]any{"cursor": cursor, "transport": transport})
 	return &gossip.CatalogPageTimeoutEvent{PeerID: peerID, Err: err}
 }

@@ -58,8 +58,8 @@ func TestPersistentGossipPullBootstrapAndOneWayDial(t *testing.T) {
 	guardA.blockCatalog.Store(true)
 	guardB.blockCatalog.Store(true)
 	configA.Bootstrap = []syncConfigPeer{{ID: configB.PeerID, Addr: configB.ListenAddr}}
-	transportA.AddPeer(configB.PeerID, transportB.LocalAddr())
-	transportB.AddPeer(configA.PeerID, transportA.LocalAddr())
+	transportA.SetPeers(map[string]*net.UDPAddr{configB.PeerID: transportB.LocalAddr()})
+	transportB.SetPeers(map[string]*net.UDPAddr{configA.PeerID: transportA.LocalAddr()})
 
 	a := newTestDaemonFromOwners(&testApp{Clock: time.Now}, verifiedA, nil, &photonlinux.LinuxState{}, configA, time.Second)
 	b := newTestDaemonFromOwners(&testApp{Clock: time.Now}, verifiedB, nil, &photonlinux.LinuxState{}, configB, time.Second)
@@ -75,11 +75,8 @@ func TestPersistentGossipPullBootstrapAndOneWayDial(t *testing.T) {
 	// Deliberately omit A's TCP listener. This models an outbound-only NAT host.
 	dials := make(chan net.Conn, 4)
 	short := &unavailableShortPull{}
-	a.objectPull = corehost.NewObjectPullDriver(corehost.TCPClientConfig{
-		Client: short, Discovery: a.gossipDriver.GossipPeerDiscoveryInput,
-	})
 	var dialCount atomic.Int32
-	if err := a.gossipDriver.StartTCP(ctx, corehost.TCPConfig{ObjectPull: a.objectPull, Dial: func(ctx context.Context, addr string) (net.Conn, error) {
+	if err := a.gossipDriver.StartTCP(ctx, corehost.TCPConfig{Short: corehost.TCPClientConfig{Client: short}, Dial: func(ctx context.Context, addr string) (net.Conn, error) {
 		if dialCount.Add(1) <= 2 {
 			// UDP RTT is local, but TLS takes longer than a UDP catalog-page timeout.
 			timer := time.NewTimer(2 * gossip.MinCatalogPageTimeout)
@@ -300,8 +297,8 @@ func TestPersistentGossipPullKeepsBothDirectionsUntilRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer transportB.Close()
-	transportA.AddPeer(configB.PeerID, transportB.LocalAddr())
-	transportB.AddPeer(configA.PeerID, transportA.LocalAddr())
+	transportA.SetPeers(map[string]*net.UDPAddr{configB.PeerID: transportB.LocalAddr()})
+	transportB.SetPeers(map[string]*net.UDPAddr{configA.PeerID: transportA.LocalAddr()})
 	configA.Bootstrap = []syncConfigPeer{{ID: configB.PeerID, Addr: transportB.LocalAddr().String()}}
 	configB.Bootstrap = []syncConfigPeer{{ID: configA.PeerID, Addr: transportA.LocalAddr().String()}}
 
@@ -388,7 +385,7 @@ func TestPersistentGossipPullDetectsLegacyPeerOverTCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	dialed := make(chan struct{}, 2)
-	if err := a.gossipDriver.StartTCP(ctx, corehost.TCPConfig{ObjectPull: a.objectPull, Dial: func(ctx context.Context, addr string) (net.Conn, error) {
+	if err := a.gossipDriver.StartTCP(ctx, corehost.TCPConfig{Short: corehost.TCPClientConfig{Client: photonlinux.GossipObjectPullClient{}}, Dial: func(ctx context.Context, addr string) (net.Conn, error) {
 		select {
 		case dialed <- struct{}{}:
 		default:
@@ -411,13 +408,34 @@ func TestPersistentGossipPullDetectsLegacyPeerOverTCP(t *testing.T) {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	for range 2 {
-		result := a.objectPull.PullObject(ctx, gossip.StartObjectPullAction{
-			PeerID: configB.PeerID, Zone: verifiedB.ManagedZone,
-		})
-		if result.Err != nil || result.Transport != "tcp-short" || result.Snapshot == nil {
-			t.Fatalf("v1 pull after failed v2 negotiation: %+v", result)
+	if err := a.handleSyncTimerEvent(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	digests := corestate.ZoneDigests(verifiedB.Network)
+	summary := corestate.CatalogSummaryForDigests(digests)
+	for _, message := range []*gossip.Message{
+		{Type: gossip.MessagePong, PeerID: configB.PeerID, Pong: &gossip.Pong{Summary: summary}},
+		{Type: gossip.MessageCatalogPage, PeerID: configB.PeerID, CatalogPage: &corestate.CatalogPage{CatalogRoot: summary.CatalogRoot, Entries: digests}},
+	} {
+		event := corehost.GossipPacketReceived{Packet: &gossip.Packet{Message: message}}
+		if _, err := a.handleGossipDriverEvent(ctx, event); err != nil {
+			t.Fatal(err)
 		}
+	}
+	select {
+	case event := <-a.gossipDriver.Completions():
+		if _, err := a.handleGossipDriverEvent(ctx, event); err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("legacy object pull did not complete")
+	}
+	diagnostics, _ := a.gossipDriver.Observability.Snapshot(configB.PeerID, time.Now())
+	if stats := diagnostics.ObjectPullStats; stats == nil || stats.LastTransport != "tcp-short" || stats.Successes != 1 {
+		t.Fatalf("v1 pull after failed v2 negotiation: %+v", stats)
+	}
+	if a.State.Common.ReadView().State.Network.Zones[verifiedB.ManagedZone] == nil {
+		t.Fatal("legacy object pull did not commit the remote zone")
 	}
 	if got := len(dialed); got != 1 {
 		t.Fatalf("expected one capability probe, got %d", got)

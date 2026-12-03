@@ -29,7 +29,7 @@ func TestObjectPullDriverResolvesValidatesAndObserves(t *testing.T) {
 	now := time.Unix(1000, 0)
 	snapshot := &corestate.ZoneSnapshot{Zone: "node-a."}
 	client := &memoryObjectPullClient{response: &gossip.ObjectPullResponse{OK: true, Snapshot: snapshot}}
-	executor := NewObjectPullDriver(TCPClientConfig{
+	executor := NewTCPObjectPullClient(TCPClientConfig{
 		Client: client,
 		Now:    func() time.Time { return now },
 		Discovery: func(peerID string) GossipDiscoveryInput {
@@ -55,7 +55,7 @@ func TestObjectPullDriverResolvesValidatesAndObserves(t *testing.T) {
 }
 
 func TestObjectPullDriverRejectsMissingAddressAndInvalidResponse(t *testing.T) {
-	executor := NewObjectPullDriver(TCPClientConfig{
+	executor := NewTCPObjectPullClient(TCPClientConfig{
 		Client: &memoryObjectPullClient{},
 		Discovery: func(peerID string) GossipDiscoveryInput {
 			if peerID == "unknown" {
@@ -76,7 +76,7 @@ func TestObjectPullDriverRejectsMissingAddressAndInvalidResponse(t *testing.T) {
 
 	wantErr := errors.New("dial failed")
 	client := &memoryObjectPullClient{err: wantErr}
-	executor = NewObjectPullDriver(TCPClientConfig{Client: client, Discovery: objectPullTestDiscovery})
+	executor = NewTCPObjectPullClient(TCPClientConfig{Client: client, Discovery: objectPullTestDiscovery})
 	completion = executor.PullObject(t.Context(), action)
 	if !errors.Is(completion.Err, wantErr) {
 		t.Fatalf("error = %v, want %v", completion.Err, wantErr)
@@ -91,7 +91,7 @@ func TestGossipObjectPullCancellationIsNotUnreachable(t *testing.T) {
 }
 
 func TestObjectPullDriverRejectsWrongZone(t *testing.T) {
-	executor := NewObjectPullDriver(TCPClientConfig{
+	executor := NewTCPObjectPullClient(TCPClientConfig{
 		Client: &memoryObjectPullClient{response: &gossip.ObjectPullResponse{
 			OK: true, Snapshot: &corestate.ZoneSnapshot{Zone: "other."},
 		}},
@@ -112,16 +112,16 @@ func objectPullTestDiscovery(peerID string) GossipDiscoveryInput {
 
 func TestObjectPullDriverQuotaAccountsBytesAndObjects(t *testing.T) {
 	now := time.Unix(1000, 0)
-	executor := NewObjectPullDriver(TCPClientConfig{Quota: gossip.QuotaConfig{
+	executor := NewTCPObjectPullClient(TCPClientConfig{Quota: gossip.QuotaConfig{
 		ByteRate: 1, ByteBurst: 8, ObjectRate: 1, ObjectBurst: 1,
 	}})
-	if err := executor.transport.short.allowQuota("peer-a", 4, now); err != nil {
+	if err := executor.allowQuota("peer-a", 4, now); err != nil {
 		t.Fatalf("allow(first): %v", err)
 	}
-	if err := executor.transport.short.allowQuota("peer-a", 1, now); !errors.Is(err, gossip.ErrQuotaExceeded) {
+	if err := executor.allowQuota("peer-a", 1, now); !errors.Is(err, gossip.ErrQuotaExceeded) {
 		t.Fatalf("allow(over objects) = %v, want ErrQuotaExceeded", err)
 	}
-	if err := executor.transport.short.allowQuota("peer-a", 9, now.Add(2*time.Second)); !errors.Is(err, gossip.ErrQuotaExceeded) {
+	if err := executor.allowQuota("peer-a", 9, now.Add(2*time.Second)); !errors.Is(err, gossip.ErrQuotaExceeded) {
 		t.Fatalf("allow(over bytes) = %v, want ErrQuotaExceeded", err)
 	}
 }

@@ -69,9 +69,9 @@ func TestInboundObservedPathUsesPublishedStateAndRechecksChangedRevision(t *test
 			}
 			packet := &gossip.Packet{Addr: &net.UDPAddr{IP: net.ParseIP("198.51.100.2"), Port: 33434}, Message: &gossip.Message{PeerID: peer.String()}}
 			driver.acceptGossipInboundPath(t.Context(), packet, now, transport)
-			addr := transport.ObservedPeerAddr(peer.String())
+			addr := gossipTestPingAddr(t, transport, peer.String())
 			if tc.changeAuthority {
-				if addr != nil {
+				if addr != "" {
 					t.Fatalf("published peer after authorization changed: %v", addr)
 				}
 			} else {
@@ -79,7 +79,7 @@ func TestInboundObservedPathUsesPublishedStateAndRechecksChangedRevision(t *test
 				if tc.failUpdate {
 					want = old
 				}
-				if addr == nil || addr.String() != want {
+				if addr != want {
 					t.Fatalf("observed %v, want published %s", addr, want)
 				}
 			}
@@ -101,11 +101,11 @@ func TestInboundObservedVerificationDoesNotSurviveNextPacket(t *testing.T) {
 	}
 	packet := &gossip.Packet{Addr: &net.UDPAddr{IP: net.ParseIP("198.51.100.2"), Port: 33434}, Message: &gossip.Message{PeerID: peer.String()}}
 	driver.acceptGossipInboundPath(t.Context(), packet, now, transport)
-	if transport.ObservedPeerAddr(peer.String()) == nil {
+	if gossipTestPingAddr(t, transport, peer.String()) != packet.Addr.String() {
 		t.Fatal("valid peer not published")
 	}
 	driver.acceptGossipInboundPath(t.Context(), packet, now.Add(2*time.Second), transport)
-	if transport.ObservedPeerAddr(peer.String()) != nil {
+	if gossipTestPingAddr(t, transport, peer.String()) != "" {
 		t.Fatal("expired authority reused across packets")
 	}
 }
@@ -153,7 +153,8 @@ func TestGossipRemembersOnlyMatchedPongEndpointChanges(t *testing.T) {
 	}
 	receive(first)
 	check(0, "")
-	transport.SetPeerAddrs(peerID, []*net.UDPAddr{first, second})
+	transport.AddKnownPeerID(peerID)
+	transport.ReplaceDiscoveryAddrs(map[string][]*net.UDPAddr{peerID: {first, second}}, nil)
 	ping(first)
 	receive(second)
 	check(0, "")

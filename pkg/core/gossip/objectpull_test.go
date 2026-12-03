@@ -36,12 +36,14 @@ func TestObjectPullExchangeUsesCommonClientAndServerProtocol(t *testing.T) {
 	defer server.Close()
 	serveErr := make(chan error, 1)
 	go func() {
-		serveErr <- ServeObjectPull(server, func(request *ObjectPullRequest) *ObjectPullResponse {
-			if request.Type != ObjectPullZone || request.Zone != "catofes." {
-				return &ObjectPullResponse{Error: "unexpected request"}
-			}
-			return &ObjectPullResponse{OK: true, Snapshot: &corestate.ZoneSnapshot{Zone: request.Zone}}
-		})
+		request, err := DecodeObjectPullRequest(server)
+		if err != nil {
+			serveErr <- err
+			return
+		}
+		response := &ObjectPullResponse{OK: request.Type == ObjectPullZone && request.Zone == "catofes.",
+			Snapshot: &corestate.ZoneSnapshot{Zone: request.Zone}}
+		serveErr <- WriteObjectPullResponse(server, response)
 	}()
 
 	response, err := ExchangeObjectPull(client, &ObjectPullRequest{Type: ObjectPullZone, Zone: "catofes."})
@@ -52,7 +54,7 @@ func TestObjectPullExchangeUsesCommonClientAndServerProtocol(t *testing.T) {
 		t.Fatalf("response = %#v", response)
 	}
 	if err := <-serveErr; err != nil {
-		t.Fatalf("ServeObjectPull: %v", err)
+		t.Fatalf("serve response: %v", err)
 	}
 }
 

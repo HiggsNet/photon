@@ -57,13 +57,13 @@ type tcpPeer struct {
 	lastSeen          time.Time
 }
 
-// TCPConfig supplies the platform TCP I/O and outbound pull driver.
-// A nil listener allows outbound-only operation. A nil dialer selects short TCP.
-// A nil object-pull driver allows serving requests without outbound workers.
+// TCPConfig supplies the platform TCP I/O. A nil listener allows outbound-only
+// operation. A nil dialer selects short TCP. Omitting Short allows serving
+// requests without outbound workers.
 type TCPConfig struct {
 	Listener           net.Listener
 	Dial               TCPDial
-	ObjectPull         *ObjectPullDriver
+	Short              TCPClientConfig
 	Workers            int
 	QueueSize          int
 	MaxConnections     int
@@ -79,7 +79,7 @@ type tcpTransport struct {
 	log       func(slog.Level, string, string, string, error, map[string]any)
 	respond   func(*gossip.ObjectPullRequest, bool, time.Time) *gossip.ObjectPullResponse
 	listener  net.Listener
-	short     *tcpClient
+	short     *TCPObjectPullClient
 	wg        sync.WaitGroup
 
 	certificate tls.Certificate
@@ -105,10 +105,10 @@ func (driver *GossipDriver) StartTCP(ctx context.Context, config TCPConfig) erro
 	if driver == nil {
 		return ErrGossipDriverStopped
 	}
-	if config.Dial != nil && config.ObjectPull == nil {
-		return ErrObjectPullDriverRequired
+	if config.Dial != nil && config.Short.Client == nil {
+		return ErrGossipObjectPullClientRequired
 	}
-	if config.Listener == nil && config.ObjectPull == nil {
+	if config.Listener == nil && config.Short.Client == nil {
 		return ErrGossipObjectPullListenerRequired
 	}
 	if ctx == nil {
@@ -118,7 +118,7 @@ func (driver *GossipDriver) StartTCP(ctx context.Context, config TCPConfig) erro
 	tcp := &tcpTransport{
 		ctx: ctx, cancel: cancel, state: driver.gossipState, listener: config.Listener, peers: &driver.transport.peers,
 		now:       func() time.Time { return driver.schedulerForRead().clock.Now() },
-		discovery: driver.GossipPeerDiscoveryInput, log: driver.logGossip,
+		discovery: driver.GossipPeerDiscoveryInput, log: driver.logGossip, respond: driver.serveObjectPullRequest,
 	}
 	if err := tcp.configurePersistentConnections(config.Dial, driver.GossipConfig().PeerID); err != nil {
 		cancel()
@@ -139,14 +139,18 @@ func (driver *GossipDriver) StartTCP(ctx context.Context, config TCPConfig) erro
 		return ErrGossipTCPAlreadyStarted
 	}
 	driver.transport.tcp = tcp
-	if pulls := config.ObjectPull; pulls != nil {
-		driver.configureObjectPull(pulls)
-		tcp.short = newTCPClient(pulls.transport.short.config, &driver.transport.peers)
-		driver.transport.short = tcp.short
-		pulls.start(ctx, &driver.transport, driver.completions, config.Workers, config.QueueSize)
+	if config.Short.Client != nil {
+		if config.Short.Discovery == nil {
+			config.Short.Discovery = tcp.discovery
+		}
+		if config.Short.Now == nil {
+			config.Short.Now = tcp.now
+		}
+		tcp.short = newTCPClient(config.Short, &driver.transport.peers)
+		pulls := &objectPullDriver{driver: driver, tcp: tcp}
+		pulls.start(ctx, config.Workers, config.QueueSize)
 		driver.objectPull = pulls
 	}
-	tcp.respond = driver.objectPull.serveRequest
 	tcp.start(config)
 	driver.transport.mu.Unlock()
 	driver.mu.Unlock()
@@ -477,30 +481,18 @@ func (p *tcpTransport) maintain(id string, peer *tcpPeer) {
 }
 
 func (p *tcpTransport) dialPeer(ctx context.Context, peer string, bootstrap bool) (*tcpSession, error) {
-	now := p.now()
-	addresses := p.short.orderAddresses(peer, ResolveGossipObjectPullAddresses(p.discovery(peer), peer, now), now)
+	addresses := p.peers.tcpAddresses(p.discovery(peer), peer, p.now())
 	if len(addresses) == 0 {
 		return nil, fmt.Errorf("%w: no TCP dial address for %s", errTCPObjectPullDisconnected, peer)
 	}
 	ctx, cancel := context.WithTimeout(ctx, gossip.ObjectPullBudget)
 	defer cancel()
-	var err error
-	for i, addr := range addresses {
-		deadline, _ := ctx.Deadline()
-		attempt, stop := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(addresses)-i))
-		var session *tcpSession
-		session, err = p.connect(attempt, peer, addr, bootstrap)
-		stop()
-		if session != nil {
-			p.short.recordAddress(peer, addr, true)
-			return session, nil
-		}
-		if errors.Is(err, errTCPObjectPullAuthentication) || errors.Is(err, errTCPObjectPullLegacy) {
-			return nil, err
-		}
-		p.short.recordAddress(peer, addr, false)
-	}
-	return nil, err
+	return tryTCPAddresses(ctx, p.peers, peer, addresses, p.short.config.Now,
+		func(ctx context.Context, addr string) (*tcpSession, error) {
+			return p.connect(ctx, peer, addr, bootstrap)
+		}, func(err error) bool {
+			return !errors.Is(err, errTCPObjectPullAuthentication) && !errors.Is(err, errTCPObjectPullLegacy)
+		})
 }
 
 func (p *tcpTransport) exchangeLong(ctx context.Context, peerID string, request *gossip.ObjectPullRequest, requestBytes int) (response *gossip.ObjectPullResponse, address, transport string, err error) {

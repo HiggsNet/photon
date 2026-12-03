@@ -345,7 +345,7 @@ UDP 收包协程将报文送入有界输入队列，定时器和 worker 完成�
 `gossip.UDPTransport` 通过 `DatagramIO` 处理报文编解码、准入、防重放、配额和 UDP 地址选择。
 TCP 连接与 UDP 路径按 peer ID 放在同一张表里。
 
-`host.ObjectPullDriver` 持有拉取队列和 worker，组织目录页与 Zone 快照请求并校验响应。
+`GossipDriver` 持有拉取队列和 worker，组织目录页与 Zone 快照请求并校验响应。
 Transport 管理 TCP 监听、认证、连接选择和读写。`ChunkTransferDriver` 在事件循环上处理 UDP 快照分片和补发。
 active-session/unsolicited packet classifier 也位于同一 `pkg/core/gossip`；它只按已验证
 message 的 `PeerID` 查询当前 `SyncSession` map，不解释 message type。当前 Linux composition 负责仍未收口的

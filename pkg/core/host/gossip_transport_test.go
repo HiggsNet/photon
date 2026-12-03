@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"testing"
@@ -10,6 +11,18 @@ import (
 	"github.com/HiggsNet/photon/pkg/core/gossip"
 	corestate "github.com/HiggsNet/photon/pkg/core/state"
 )
+
+func gossipTestPingAddr(t testing.TB, transport *gossip.UDPTransport, peerID string) string {
+	t.Helper()
+	err := transport.Send(peerID, &gossip.Message{Type: gossip.MessagePing, Ping: &gossip.Ping{}})
+	if errors.Is(err, gossip.ErrUnknownPeer) {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return transport.LastPingAddr(peerID).String()
+}
 
 type memoryGossipDatagram struct {
 	mu         sync.Mutex
@@ -113,7 +126,7 @@ func TestTransportKeepsUDPAndTCPInOnePeer(t *testing.T) {
 	const id = "peer."
 	remote := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 33434}
 	oldUDP := &gossip.UDPTransport{}
-	oldUDP.AddPeer(id, remote)
+	oldUDP.SetPeers(map[string]*net.UDPAddr{id: remote})
 	if err := driver.BindUDP(oldUDP); err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +135,7 @@ func TestTransportKeepsUDPAndTCPInOnePeer(t *testing.T) {
 	transport.peers.recordTCPAddress(id, remote.String(), time.Now(), true)
 
 	peer := transport.peers.peers[id]
-	if peer == nil || peer.udp == nil || peer.tcp.connections != tcp || len(peer.tcp.addresses) != 1 {
+	if peer == nil || peer.udp == nil || peer.tcp != tcp || len(peer.tcpAddresses) != 1 {
 		t.Fatal("UDP, TCP connection state and TCP address health must share the peer entry")
 	}
 
@@ -133,7 +146,7 @@ func TestTransportKeepsUDPAndTCPInOnePeer(t *testing.T) {
 	if newUDP.PeerAddr(id) != nil || oldUDP.PeerAddr(id) == nil || transport.peers.tcpPeer(id) != tcp {
 		t.Fatal("replacing UDP must detach its old address book and retain TCP")
 	}
-	newUDP.AddPeer(id, remote)
+	newUDP.SetPeers(map[string]*net.UDPAddr{id: remote})
 	newUDP.RemovePeer(id)
 	if transport.peers.UDPPeer(id) != nil || transport.peers.tcpPeer(id) != tcp {
 		t.Fatal("removing UDP must leave the TCP path intact")

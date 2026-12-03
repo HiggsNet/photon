@@ -80,10 +80,6 @@ func (engine *Engine) DeferHint(peerID string) {
 	}
 }
 
-func (engine *Engine) PendingHint(peerID string) bool {
-	return engine != nil && engine.pendingHints[peerID]
-}
-
 func (engine *Engine) TakePendingHint(peerID string) bool {
 	if engine == nil || !engine.pendingHints[peerID] {
 		return false

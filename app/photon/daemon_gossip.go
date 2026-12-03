@@ -62,7 +62,7 @@ func startGossipTCP(ctx context.Context, d *Daemon) error {
 		Dial: func(ctx context.Context, addr string) (net.Conn, error) {
 			return dialer.DialContext(ctx, "tcp", addr)
 		},
-		ObjectPull: d.objectPull,
+		Short: corehost.TCPClientConfig{Client: photonlinux.GossipObjectPullClient{}},
 	}
 	if err := d.gossipDriver.StartTCP(ctx, config); err != nil {
 		_ = listener.Close()

@@ -180,15 +180,15 @@ func (node *memoryHostNode) beginSync(t *testing.T, peerID string) {
 
 func (node *memoryHostNode) startObjectPull(t *testing.T, remote *memoryHostNode) {
 	t.Helper()
-	executor := corehost.NewObjectPullDriver(corehost.TCPClientConfig{
+	short := corehost.TCPClientConfig{
 		Client: memoryObjectPullClient{store: remote.store},
 		Discovery: func(peerID string) corehost.GossipDiscoveryInput {
 			input := node.runtime.GossipPeerDiscoveryInput(peerID)
 			input.Bootstrap = map[string]*net.UDPAddr{remote.transport.PeerID(): {IP: net.ParseIP("127.0.0.1"), Port: 1}}
 			return input
 		},
-	})
-	if err := node.runtime.StartTCP(node.ctx, corehost.TCPConfig{ObjectPull: executor, Workers: 1, QueueSize: 4}); err != nil {
+	}
+	if err := node.runtime.StartTCP(node.ctx, corehost.TCPConfig{Short: short, Workers: 1, QueueSize: 4}); err != nil {
 		t.Fatal(err)
 	}
 }

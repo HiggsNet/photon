@@ -29,9 +29,12 @@ func TestGossipObjectPullClientExchange(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		serverDone <- gossip.ServeObjectPull(conn, func(request *gossip.ObjectPullRequest) *gossip.ObjectPullResponse {
-			return &gossip.ObjectPullResponse{OK: request != nil && request.Type == gossip.ObjectPullZone}
-		})
+		request, err := gossip.DecodeObjectPullRequest(conn)
+		if err != nil {
+			serverDone <- err
+			return
+		}
+		serverDone <- gossip.WriteObjectPullResponse(conn, &gossip.ObjectPullResponse{OK: request.Type == gossip.ObjectPullZone})
 	}()
 	client := GossipObjectPullClient{DialTimeout: time.Second, IOTimeout: time.Second}
 	response, err := client.Exchange(t.Context(), listener.Addr().String(), &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "node-a."})
@@ -42,7 +45,7 @@ func TestGossipObjectPullClientExchange(t *testing.T) {
 		t.Fatalf("response = %#v, want OK", response)
 	}
 	if err := <-serverDone; err != nil {
-		t.Fatalf("ServeObjectPull: %v", err)
+		t.Fatalf("serve response: %v", err)
 	}
 }
 
@@ -113,8 +116,13 @@ func TestObjectPullDriverFallsBackThroughLinuxClient(t *testing.T) {
 		}
 		defer conn.Close()
 		_ = conn.SetDeadline(time.Now().Add(time.Second))
-		serverDone <- gossip.ServeObjectPull(conn, func(req *gossip.ObjectPullRequest) *gossip.ObjectPullResponse {
-			return &gossip.ObjectPullResponse{OK: true, Snapshot: &corestate.ZoneSnapshot{Zone: req.Zone}}
+		request, err := gossip.DecodeObjectPullRequest(conn)
+		if err != nil {
+			serverDone <- err
+			return
+		}
+		serverDone <- gossip.WriteObjectPullResponse(conn, &gossip.ObjectPullResponse{
+			OK: true, Snapshot: &corestate.ZoneSnapshot{Zone: request.Zone},
 		})
 	}()
 	peer := zone.ZonePath("peer.catofes.")
@@ -128,7 +136,7 @@ func TestObjectPullDriverFallsBackThroughLinuxClient(t *testing.T) {
 	}
 	state.Records[gossip.EndpointRecordKeyUDP] = &zone.Record{Value: value}
 	network.Zones[peer] = state
-	executor := host.NewObjectPullDriver(host.TCPClientConfig{
+	executor := host.NewTCPObjectPullClient(host.TCPClientConfig{
 		Client: GossipObjectPullClient{},
 		Discovery: func(string) host.GossipDiscoveryInput {
 			return host.GossipDiscoveryInput{

@@ -64,7 +64,7 @@ type GossipDriver struct {
 	// Only the single event consumer uses this verifier for inbound paths.
 	observedPathVerifier photoncrypto.Verifier
 	// The event loop owns round lifetimes.
-	objectPull   *ObjectPullDriver
+	objectPull   *objectPullDriver
 	revokedPeers map[zone.ZonePath]bool
 
 	events          chan Event
@@ -101,8 +101,6 @@ func NewGossipDriver(clock Clock, eventBuffer int, gossipState GossipStateStore,
 	}
 	driver.scheduler = NewScheduler(clock, driver.completions)
 	driver.chunks = newChunkTransferDriver(&driver.transport, driver.schedulerForRead, gossipState, gossipConfig.PeerID, driver.gossipPeerRevoked, driver.logGossip)
-	driver.objectPull = &ObjectPullDriver{}
-	driver.configureObjectPull(driver.objectPull)
 	return driver
 }
 
@@ -227,24 +225,6 @@ func (driver *GossipDriver) CancelGossipTimers(peerID string) {
 		return
 	}
 	driver.schedulerForRead().CancelOwner(GossipTimerNamespace, peerID)
-}
-
-// ResetScheduler replaces only the driver scheduling resource. It is used by
-// deterministic tests before the event loop starts; protocol sessions remain
-// owned by the same gossip Engine.
-func (driver *GossipDriver) ResetScheduler(clock Clock) {
-	if driver == nil {
-		return
-	}
-	driver.mu.Lock()
-	if driver.stopped {
-		driver.mu.Unlock()
-		return
-	}
-	old := driver.scheduler
-	driver.scheduler = NewScheduler(clock, driver.completions)
-	driver.mu.Unlock()
-	old.Stop()
 }
 
 func (driver *GossipDriver) Stop() {

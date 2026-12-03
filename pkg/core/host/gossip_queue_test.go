@@ -258,12 +258,12 @@ func TestGossipQueueWaitingIODoesNotPauseInputs(t *testing.T) {
 	defer driver.Stop()
 	_, datagram := bindMemoryGossipTransport(t, driver, "peer-a")
 	client := &blockingObjectPullClient{entered: make(chan struct{}, 1)}
-	executor := NewObjectPullDriver(TCPClientConfig{
+	short := TCPClientConfig{
 		Client: client, Discovery: func(string) GossipDiscoveryInput {
 			return GossipDiscoveryInput{Network: zone.NewNetworkState(), Bootstrap: map[string]*net.UDPAddr{"peer-a": {IP: net.ParseIP("127.0.0.1"), Port: 1}}}
 		},
-	})
-	if err := driver.StartTCP(t.Context(), TCPConfig{ObjectPull: executor, Workers: 1, QueueSize: 1}); err != nil {
+	}
+	if err := driver.StartTCP(t.Context(), TCPConfig{Short: short, Workers: 1, QueueSize: 1}); err != nil {
 		t.Fatal(err)
 	}
 	job := objectPullJob{action: gossip.StartObjectPullAction{PeerID: "peer-a", Zone: "remote.catofes."}}
@@ -299,7 +299,7 @@ func TestGossipQueueWorkerWaitsForCompletionCapacityAndCanStop(t *testing.T) {
 				driver.completions <- TimerFired{}
 			}
 			pulls := make(chan gossip.StartObjectPullAction, 1)
-			if err := driver.StartTCP(t.Context(), TCPConfig{ObjectPull: memoryObjectPullDriver(pulls), Workers: 1, QueueSize: 1}); err != nil {
+			if err := driver.StartTCP(t.Context(), TCPConfig{Short: memoryObjectPullConfig(pulls), Workers: 1, QueueSize: 1}); err != nil {
 				t.Fatal(err)
 			}
 			job := objectPullJob{action: gossip.StartObjectPullAction{PeerID: "peer-a", Zone: "remote.catofes."}}

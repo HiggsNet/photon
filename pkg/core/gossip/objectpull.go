@@ -78,27 +78,6 @@ func ExchangeObjectPull(stream io.ReadWriter, req *ObjectPullRequest) (*ObjectPu
 	return DecodeObjectPullResponse(stream)
 }
 
-// ServeObjectPull performs one platform-neutral server exchange on an already
-// accepted stream. Listener ownership, admission limits and deadlines remain
-// with the platform transport.
-func ServeObjectPull(stream io.ReadWriter, lookup func(*ObjectPullRequest) *ObjectPullResponse) error {
-	if stream == nil {
-		return fmt.Errorf("object pull stream is nil")
-	}
-	request, err := DecodeObjectPullRequest(stream)
-	if err != nil {
-		return err
-	}
-	var response *ObjectPullResponse
-	if lookup != nil {
-		response = lookup(request)
-	}
-	if response == nil {
-		response = &ObjectPullResponse{Error: "not found"}
-	}
-	return WriteObjectPullResponse(stream, response)
-}
-
 func WriteObjectPullResponse(stream io.Writer, response *ObjectPullResponse) error {
 	data, err := EncodeObjectPullResponse(response)
 	if err != nil {

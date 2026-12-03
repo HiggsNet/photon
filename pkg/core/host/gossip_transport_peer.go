@@ -1,7 +1,7 @@
 package host
 
 import (
-	"sort"
+	"maps"
 	"sync"
 	"time"
 
@@ -10,16 +10,15 @@ import (
 
 // transportPeer carries both paths for the same peer identity.
 type transportPeer struct {
-	udp *gossip.UDPPeer
-	tcp tcpPeerState
+	udp          *gossip.UDPPeer
+	tcp          *tcpPeer
+	tcpAddresses map[string]tcpAddressHealth
 }
 
-type tcpPeerState struct {
-	connections *tcpPeer
-	addresses   map[string]tcpAddressHealth
+type tcpAddressHealth struct {
+	at      time.Time
+	success bool
 }
-
-type tcpAddressHealth struct{ success, failure time.Time }
 
 const (
 	tcpAddressTTL     = 2 * time.Minute
@@ -28,8 +27,9 @@ const (
 
 // The table protects membership. Each transport serializes its own path state.
 type peerTable struct {
-	mu    sync.RWMutex
-	peers map[string]*transportPeer
+	mu                  sync.RWMutex
+	peers               map[string]*transportPeer
+	nextTCPAddressPrune time.Time
 }
 
 func (table *peerTable) UDPPeer(id string) *gossip.UDPPeer {
@@ -79,7 +79,7 @@ func (table *peerTable) tcpPeer(id string) *tcpPeer {
 	table.mu.RLock()
 	defer table.mu.RUnlock()
 	if peer := table.peers[id]; peer != nil {
-		return peer.tcp.connections
+		return peer.tcp
 	}
 	return nil
 }
@@ -89,8 +89,8 @@ func (table *peerTable) tcpPeers() map[string]*tcpPeer {
 	defer table.mu.RUnlock()
 	tcp := make(map[string]*tcpPeer, len(table.peers))
 	for id, peer := range table.peers {
-		if peer.tcp.connections != nil {
-			tcp[id] = peer.tcp.connections
+		if peer.tcp != nil {
+			tcp[id] = peer.tcp
 		}
 	}
 	return tcp
@@ -104,7 +104,7 @@ func (table *peerTable) setTCP(id string, tcp *tcpPeer) {
 		peer = table.ensure(id)
 	}
 	if peer != nil {
-		peer.tcp.connections = tcp
+		peer.tcp = tcp
 		table.prune(id, peer)
 	}
 }
@@ -122,50 +122,53 @@ func (table *peerTable) ensure(id string) *transportPeer {
 }
 
 func (table *peerTable) prune(id string, peer *transportPeer) {
-	if peer.udp == nil && peer.tcp.connections == nil && len(peer.tcp.addresses) == 0 {
+	if peer.udp == nil && peer.tcp == nil && len(peer.tcpAddresses) == 0 {
 		delete(table.peers, id)
 	}
 }
 
-func (table *peerTable) orderTCPAddresses(id string, addresses []string, now time.Time) []string {
-	table.mu.Lock()
-	defer table.mu.Unlock()
-	for peerID, peer := range table.peers {
-		for addr, health := range peer.tcp.addresses {
-			if now.Sub(health.success) >= tcpAddressTTL && now.Sub(health.failure) >= tcpAddressTTL {
-				delete(peer.tcp.addresses, addr)
-			}
-		}
-		table.prune(peerID, peer)
-	}
+func (table *peerTable) tcpAddresses(input GossipDiscoveryInput, id string, now time.Time) []string {
+	addresses := ResolveGossipObjectPullAddresses(input, id, now)
+	table.mu.RLock()
 	peer := table.peers[id]
-	if peer == nil {
+	if peer == nil || len(peer.tcpAddresses) == 0 || len(addresses) < 2 {
+		table.mu.RUnlock()
 		return addresses
 	}
-	rank := func(addr string) int {
-		health := peer.tcp.addresses[addr]
-		if !health.failure.IsZero() && now.Sub(health.failure) < tcpAddressBackoff {
-			return 2
+	var ranked [3][]string
+	for _, addr := range addresses {
+		rank := 1
+		switch health := peer.tcpAddresses[addr]; {
+		case health.success && !health.at.IsZero() && now.Sub(health.at) < tcpAddressTTL:
+			rank = 0
+		case !health.success && !health.at.IsZero() && now.Sub(health.at) < tcpAddressBackoff:
+			rank = 2
 		}
-		if !health.success.IsZero() && now.Sub(health.success) < tcpAddressTTL {
-			return 0
-		}
-		return 1
+		ranked[rank] = append(ranked[rank], addr)
 	}
-	sort.SliceStable(addresses, func(i, j int) bool { return rank(addresses[i]) < rank(addresses[j]) })
+	table.mu.RUnlock()
+	addresses = addresses[:0]
+	for _, group := range ranked {
+		addresses = append(addresses, group...)
+	}
 	return addresses
 }
 
 func (table *peerTable) recordTCPAddress(id, address string, now time.Time, success bool) {
 	table.mu.Lock()
 	defer table.mu.Unlock()
+	if !now.Before(table.nextTCPAddressPrune) {
+		table.nextTCPAddressPrune = now.Add(tcpAddressTTL / 2)
+		for peerID, peer := range table.peers {
+			maps.DeleteFunc(peer.tcpAddresses, func(_ string, health tcpAddressHealth) bool {
+				return now.Sub(health.at) >= tcpAddressTTL
+			})
+			table.prune(peerID, peer)
+		}
+	}
 	peer := table.ensure(id)
-	if peer.tcp.addresses == nil {
-		peer.tcp.addresses = make(map[string]tcpAddressHealth)
+	if peer.tcpAddresses == nil {
+		peer.tcpAddresses = make(map[string]tcpAddressHealth)
 	}
-	if success {
-		peer.tcp.addresses[address] = tcpAddressHealth{success: now}
-	} else {
-		peer.tcp.addresses[address] = tcpAddressHealth{failure: now}
-	}
+	peer.tcpAddresses[address] = tcpAddressHealth{at: now, success: success}
 }

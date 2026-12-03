@@ -106,9 +106,10 @@ func startB4AuthorityPeerAt(t *testing.T, ctx context.Context, config *Config, l
 	peer := &b4AuthorityPeer{state: source, driver: driver, socket: socket, commands: make(chan b4AuthorityCommand), cancel: cancel, done: make(chan struct{}), failures: make(chan error, 1), target: config.ManagedZone}
 	peer.gateways = slices.Clone(config.Gateway.AllowedZones)
 	transport, err := gossip.NewUDPTransport(gossip.UDPConfig{PeerID: string(gateway)}, socket)
-	executor := corehost.NewObjectPullDriver(corehost.TCPClientConfig{Client: objectPullClient{}, Discovery: driver.GossipPeerDiscoveryInput})
 	if err == nil {
-		err = driver.StartTCP(peerCtx, corehost.TCPConfig{Listener: gossipListener{socket}, ObjectPull: executor})
+		err = driver.StartTCP(peerCtx, corehost.TCPConfig{
+			Listener: gossipListener{socket}, Short: corehost.TCPClientConfig{Client: objectPullClient{}},
+		})
 	}
 	if err == nil {
 		err = driver.BindUDP(transport)

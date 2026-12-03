@@ -527,7 +527,7 @@ RoundTimeout(peer) = max(5s, 5 × estimatedRTT(peer)) + 5s (object pull budget)
 | 地址质量 | 记录每个候选地址的可达性和退避 |
 | 防重放与配额 | 按 peer ID 检查 nonce、时间和收发用量 |
 
-`ObjectPullDriver` 调用 Transport 拉取目录页和 Zone 快照。`ChunkTransferDriver` 负责 UDP 快照分片的发送、组装和补发。同步轮仍由 `gossip.Engine` 的 `SyncSession` 推进。
+`GossipDriver.StartTCP` 创建 worker，通过 Transport 拉取目录页和 Zone 快照。`ChunkTransferDriver` 负责 UDP 快照分片的发送、组装和补发。同步轮由 `gossip.Engine` 的 `SyncSession` 推进。
 
 ### 7.2 发送流程
 
@@ -875,7 +875,7 @@ bootstrap 节点同时加入入站白名单和出站地址簿。运行时发现�
 | `trusted_root_public_key` | — | 信任锚根公钥。不设置则 gossip 无法验证任何 Zone 链（仅用于无身份验证场景） |
 
 默认值定义在代码中：
-- `DefaultPort = 33434`、`DefaultMaxMessage = 1200`（[`pkg/core/gossip/message.go`](pkg/core/gossip/message.go)）
+- `DefaultPort = 33434`、`DefaultDatagramBudget = 1200`（[`pkg/core/gossip/message.go`](pkg/core/gossip/message.go)）
 - `DefaultSyncLimits: MaxRecords=1024`（[`pkg/core/state/snapshot.go`](../../pkg/core/state/snapshot.go)）
 - `DefaultEndpointTTL=3h, DefaultEndpointRefresh=30m, DefaultEndpointGrace=10m`（[`pkg/core/gossip/discovery.go`](pkg/core/gossip/discovery.go)）
 - `defaultAppConfig` 中 `ReflectorInterval=5m, ReflectorTimeout=3s, PublishEndpoints=true, FilterPrivateIPv4=true`（[`app/photon/config.go`](app/photon/config.go)）

@@ -120,7 +120,7 @@ func TestPlanGossipDiscoveryReplacesAndExpiresEndpoint(t *testing.T) {
 		Address: "127.0.0.1", Port: 10000, Source: "advertise", LastObserved: now.Unix(),
 	}}, now)
 	transport := &gossip.UDPTransport{}
-	transport.AddPeer(peerID, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9999})
+	transport.SetPeers(map[string]*net.UDPAddr{peerID: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9999}})
 	ApplyGossipDiscoveryPlan(transport, PlanGossipDiscovery(GossipDiscoveryInput{Network: network}, now))
 	if got := transport.PeerAddr(peerID); got == nil || got.String() != "127.0.0.1:10000" {
 		t.Fatalf("replacement address = %v", got)
@@ -146,9 +146,12 @@ func TestObservedPathParticipatesInOutboundAndExpires(t *testing.T) {
 	if peers := GossipOutboundPeers(input, now); len(peers) != 1 || peers[0] != "peer.catofes." {
 		t.Fatalf("outbound peers = %v", peers)
 	}
-	transport := &gossip.UDPTransport{}
+	transport, err := gossip.NewUDPTransport(gossip.UDPConfig{PeerID: input.LocalPeerID}, &memoryGossipDatagram{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ApplyGossipDiscoveryPlan(transport, PlanGossipDiscovery(input, now))
-	if addr := transport.ObservedPeerAddr("peer.catofes."); addr == nil || addr.String() != "127.0.0.1:2000" {
+	if addr := gossipTestPingAddr(t, transport, "peer.catofes."); addr != "127.0.0.1:2000" {
 		t.Fatalf("observed address = %v", addr)
 	}
 
@@ -157,7 +160,7 @@ func TestObservedPathParticipatesInOutboundAndExpires(t *testing.T) {
 		t.Fatalf("outbound peers after expiry = %v", peers)
 	}
 	ApplyGossipDiscoveryPlan(transport, PlanGossipDiscovery(input, expiredAt))
-	if addr := transport.ObservedPeerAddr("peer.catofes."); addr != nil {
+	if addr := gossipTestPingAddr(t, transport, "peer.catofes."); addr != "" {
 		t.Fatalf("observed address after expiry = %v", addr)
 	}
 }
@@ -239,14 +242,22 @@ func TestApplyGossipDiscoveryPlanRestoresActiveObservedPaths(t *testing.T) {
 	if len(input.Peers[peerID.String()].ObservedGraceEndpoints) != 2 {
 		t.Fatal("planning compacted checkpoint grace input")
 	}
-	transport := &gossip.UDPTransport{}
+	transport, err := gossip.NewUDPTransport(gossip.UDPConfig{PeerID: input.LocalPeerID}, &memoryGossipDatagram{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ApplyGossipDiscoveryPlan(transport, plan)
-	if addr := transport.PeerAddr(peerID.String()); addr == nil || addr.String() != "203.0.113.10:33434" {
+	addr := transport.PeerAddr(peerID.String())
+	if addr == nil || addr.String() != "203.0.113.10:33434" {
 		t.Fatalf("repaired endpoint = %v", addr)
 	}
-	if paths := transport.ObservedPeerAddrs(peerID.String()); len(paths) != 2 ||
-		paths[0].String() != "198.51.100.20:33434" || paths[1].String() != "198.51.100.21:33434" {
-		t.Fatalf("repaired observed paths = %v", paths)
+	transport.RecordAddrFailure(peerID.String(), addr)
+	if got := gossipTestPingAddr(t, transport, peerID.String()); got != "198.51.100.20:33434" {
+		t.Fatalf("primary observed path = %v", got)
+	}
+	transport.RecordAddrFailure(peerID.String(), transport.LastPingAddr(peerID.String()))
+	if got := gossipTestPingAddr(t, transport, peerID.String()); got != "198.51.100.21:33434" {
+		t.Fatalf("grace observed path = %v", got)
 	}
 }
 

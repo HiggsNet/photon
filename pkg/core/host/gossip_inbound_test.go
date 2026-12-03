@@ -59,7 +59,7 @@ func TestGossipDriverInboundOwnsObservedCheckpointAndAddressBookPublication(t *t
 	state := &memoryGossipStateStore{views: []corestate.View{initial, committed, committed}}
 	driver := NewGossipDriver(newFakeClock(now), 2, state, GossipDriverConfig{PeerID: "local.catofes.", Limits: corestate.DefaultSyncLimits()})
 	defer driver.Stop()
-	transport, _ := bindMemoryGossipTransport(t, driver, path.String())
+	transport, _ := bindMemoryGossipTransport(t, driver)
 	packet := &gossip.Packet{
 		Addr:    &net.UDPAddr{IP: net.ParseIP("198.51.100.10"), Port: 33434},
 		Message: &gossip.Message{Type: gossip.MessageFetchCatalogPage, PeerID: path.String(), FetchCatalogPage: &gossip.FetchCatalogPage{}},
@@ -70,7 +70,7 @@ func TestGossipDriverInboundOwnsObservedCheckpointAndAddressBookPublication(t *t
 	if len(state.updates) != 1 || !state.updates[0][path.String()].ObservedEndpoint.Set {
 		t.Fatalf("checkpoint updates = %#v", state.updates)
 	}
-	if observed := transport.ObservedPeerAddr(path.String()); observed == nil || observed.String() != packet.Addr.String() {
+	if observed := gossipTestPingAddr(t, transport, path.String()); observed != packet.Addr.String() {
 		t.Fatalf("observed publication = %v", observed)
 	}
 	diagnostics, ok := driver.Observability.Snapshot(path.String(), now)

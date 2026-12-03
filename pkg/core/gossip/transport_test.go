@@ -83,7 +83,7 @@ func TestAddKnownPeerID(t *testing.T) {
 	}
 }
 
-func TestAddKnownPeerIDDoesNotAffectAddPeer(t *testing.T) {
+func TestKnownPeersWithAndWithoutAddresses(t *testing.T) {
 	transport, err := listenTestTransport("127.0.0.1:0", UDPConfig{
 		PeerID: "test-local",
 	})
@@ -93,8 +93,10 @@ func TestAddKnownPeerIDDoesNotAffectAddPeer(t *testing.T) {
 	}
 	defer transport.Close()
 
-	transport.AddKnownPeerID("peer-a")
-	transport.AddPeer("peer-b", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 1234})
+	transport.SetPeers(map[string]*net.UDPAddr{
+		"peer-a": nil,
+		"peer-b": {IP: net.ParseIP("127.0.0.1"), Port: 1234},
+	})
 
 	ids := transport.KnownPeerIDs()
 	if len(ids) != 2 {
@@ -149,7 +151,8 @@ func TestSendToUsesExplicitReplyAddressOverConfiguredOutbound(t *testing.T) {
 
 func TestReplaceDiscoveryAddrsKeepsKnownPeerID(t *testing.T) {
 	transport := &UDPTransport{}
-	transport.SetPeerAddrs("peer-a", []*net.UDPAddr{{IP: net.ParseIP("127.0.0.1"), Port: 1234}})
+	transport.AddKnownPeerID("peer-a")
+	transport.ReplaceDiscoveryAddrs(map[string][]*net.UDPAddr{"peer-a": {{IP: net.ParseIP("127.0.0.1"), Port: 1234}}}, nil)
 
 	transport.ReplaceDiscoveryAddrs(nil, nil)
 
@@ -166,33 +169,33 @@ func TestObservedPeerAddrExpiresAndIsRemovedWithPeer(t *testing.T) {
 	transport := &UDPTransport{clock: func() time.Time { return now }}
 	addr := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 1234}
 
-	transport.SetObservedPeerAddr("peer-a", addr, now.Add(time.Minute), true)
-	if got := transport.ObservedPeerAddr("peer-a"); got == nil || got.String() != "127.0.0.1:1234" {
-		t.Fatalf("ObservedPeerAddr = %v, want 127.0.0.1:1234", got)
+	transport.SetObservedPeerPaths("peer-a", []ObservedPath{{Addr: addr, Until: now.Add(time.Minute)}}, true)
+	if got := transport.sendAddrsFor("peer-a"); len(got) != 1 || got[0].String() != "127.0.0.1:1234" {
+		t.Fatalf("observed send address = %v, want 127.0.0.1:1234", got)
 	}
 	transport.SetObservedPeerPaths("peer-a", []ObservedPath{
 		{Addr: &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 2000}, Until: now.Add(time.Minute)},
 		{Addr: addr, Until: now.Add(30 * time.Second)},
 	}, true)
-	if got := transport.ObservedPeerAddrs("peer-a"); len(got) != 2 || got[0].String() != "127.0.0.1:2000" || got[1].String() != "127.0.0.1:1234" {
-		t.Fatalf("ObservedPeerAddrs = %v, want primary plus grace", got)
+	if got := transport.sendAddrsFor("peer-a"); len(got) != 2 || got[0].String() != "127.0.0.1:2000" || got[1].String() != "127.0.0.1:1234" {
+		t.Fatalf("observed send addresses = %v, want primary plus grace", got)
 	}
 
 	now = now.Add(45 * time.Second)
-	if got := transport.ObservedPeerAddrs("peer-a"); len(got) != 1 || got[0].String() != "127.0.0.1:2000" {
-		t.Fatalf("ObservedPeerAddrs after grace expiry = %v, want only primary", got)
+	if got := transport.sendAddrsFor("peer-a"); len(got) != 1 || got[0].String() != "127.0.0.1:2000" {
+		t.Fatalf("observed send addresses after grace expiry = %v, want only primary", got)
 	}
 
 	now = now.Add(2 * time.Minute)
-	if got := transport.ObservedPeerAddr("peer-a"); got != nil {
-		t.Fatalf("ObservedPeerAddr after expiry = %v, want nil", got)
+	if got := transport.sendAddrsFor("peer-a"); len(got) != 0 {
+		t.Fatalf("observed send address after expiry = %v, want nil", got)
 	}
 
 	now = time.Unix(100, 0)
-	transport.SetObservedPeerAddr("peer-a", addr, now.Add(time.Minute), true)
+	transport.SetObservedPeerPaths("peer-a", []ObservedPath{{Addr: addr, Until: now.Add(time.Minute)}}, true)
 	transport.RemovePeer("peer-a")
-	if got := transport.ObservedPeerAddr("peer-a"); got != nil {
-		t.Fatalf("ObservedPeerAddr after RemovePeer = %v, want nil", got)
+	if got := transport.sendAddrsFor("peer-a"); len(got) != 0 {
+		t.Fatalf("observed send address after RemovePeer = %v, want nil", got)
 	}
 }
 
@@ -400,12 +403,13 @@ func TestSendPrefersSuccessfulAddrAndDeprioritizesBackoff(t *testing.T) {
 	now := time.Unix(1000, 0)
 	transport := &UDPTransport{
 		clock:           func() time.Time { return now },
-		maxMessageBytes: DefaultMaxMessage,
+		maxMessageBytes: DefaultDatagramBudget,
 	}
-	transport.SetPeerAddrs("peer-a", []*net.UDPAddr{
+	transport.AddKnownPeerID("peer-a")
+	transport.ReplaceDiscoveryAddrs(map[string][]*net.UDPAddr{"peer-a": {
 		{IP: net.ParseIP("203.0.113.10"), Port: 1234},
 		{IP: net.ParseIP("127.0.0.1"), Port: 1234},
-	})
+	}}, nil)
 
 	// Initially both addresses are unknown; order is preserved.
 	addrs := transport.sendAddrsFor("peer-a")
@@ -441,13 +445,14 @@ func TestSendOrdersByReachabilityRank(t *testing.T) {
 	now := time.Unix(1000, 0)
 	transport := &UDPTransport{
 		clock:           func() time.Time { return now },
-		maxMessageBytes: DefaultMaxMessage,
+		maxMessageBytes: DefaultDatagramBudget,
 	}
-	transport.SetPeerAddrs("peer-a", []*net.UDPAddr{
+	transport.AddKnownPeerID("peer-a")
+	transport.ReplaceDiscoveryAddrs(map[string][]*net.UDPAddr{"peer-a": {
 		{IP: net.ParseIP("127.0.0.1"), Port: 1000},
 		{IP: net.ParseIP("127.0.0.1"), Port: 1001},
 		{IP: net.ParseIP("127.0.0.1"), Port: 1002},
-	})
+	}}, nil)
 
 	addrs := transport.sendAddrsFor("peer-a")
 	if len(addrs) != 3 {
@@ -492,10 +497,11 @@ func TestReceiveRecordsAddrSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Receive: %v", err)
 	}
-	if transport.AddrFailureCount("node-a", packet.Addr) != 0 {
-		t.Fatalf("failure count after receive = %d, want 0", transport.AddrFailureCount("node-a", packet.Addr))
+	if transport.PeerAddrStates("node-a")[packet.Addr.String()].FailureCount != 0 {
+		t.Fatalf("failure count after receive = %d, want 0", transport.PeerAddrStates("node-a")[packet.Addr.String()].FailureCount)
 	}
-	transport.SetPeerAddrs("node-a", []*net.UDPAddr{{IP: net.ParseIP("192.0.2.10"), Port: 33434}})
+	transport.AddKnownPeerID("node-a")
+	transport.ReplaceDiscoveryAddrs(map[string][]*net.UDPAddr{"node-a": {{IP: net.ParseIP("192.0.2.10"), Port: 33434}}}, nil)
 	addrs := transport.sendAddrsFor("node-a")
 	if len(addrs) != 2 || addrs[0].String() != packet.Addr.String() {
 		t.Fatalf("send addresses after receive = %v, want recent inbound %v first", addrs, packet.Addr)
@@ -522,7 +528,8 @@ func TestLastSendAddr(t *testing.T) {
 	}
 	defer transportB.Close()
 
-	transportA.SetPeerAddrs("node-b", []*net.UDPAddr{transportB.LocalAddr()})
+	transportA.AddKnownPeerID("node-b")
+	transportA.ReplaceDiscoveryAddrs(map[string][]*net.UDPAddr{"node-b": {transportB.LocalAddr()}}, nil)
 	if err := transportA.Send("node-b", &Message{Type: MessagePing, Ping: &Ping{}}); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
@@ -533,7 +540,8 @@ func TestLastSendAddr(t *testing.T) {
 
 func TestRemovePeerClearsAddrState(t *testing.T) {
 	transport := &UDPTransport{clock: time.Now}
-	transport.SetPeerAddrs("peer-a", []*net.UDPAddr{{IP: net.ParseIP("127.0.0.1"), Port: 1234}})
+	transport.AddKnownPeerID("peer-a")
+	transport.ReplaceDiscoveryAddrs(map[string][]*net.UDPAddr{"peer-a": {{IP: net.ParseIP("127.0.0.1"), Port: 1234}}}, nil)
 	transport.RecordAddrSuccess("peer-a", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 1234})
 	transport.ensurePeer("peer-a").recent = recentInboundPath{
 		Addr:  &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 4321},

@@ -17,7 +17,7 @@ func TestEngineOwnsSessions(t *testing.T) {
 func TestEnginePendingHints(t *testing.T) {
 	engine := NewEngine()
 	engine.DeferHint("peer-a")
-	if !engine.PendingHint("peer-a") || !engine.TakePendingHint("peer-a") || engine.PendingHint("peer-a") {
+	if !engine.TakePendingHint("peer-a") || engine.TakePendingHint("peer-a") {
 		t.Fatal("pending hint lifecycle failed")
 	}
 }

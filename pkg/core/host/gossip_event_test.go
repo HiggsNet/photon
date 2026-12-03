@@ -415,7 +415,7 @@ func TestGossipDriverTimeoutAddressHealth(t *testing.T) {
 			if state == gossip.SyncSessionSummarySent || state == gossip.SyncSessionCatalogDiffing {
 				want = 1
 			}
-			if got := transport.AddrFailureCount("peer-a", addr); got != want {
+			if got := transport.PeerAddrStates("peer-a")[addr.String()].FailureCount; got != want {
 				t.Fatalf("failures = %d, want %d", got, want)
 			}
 		})
@@ -545,7 +545,7 @@ func TestGossipTCPCatalogRetriesOnlyTheCurrentPageOverUDP(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	round := &objectPullRound{session: session, ctx: ctx, cancel: cancel, catalog: page}
-	driver.objectPull = &ObjectPullDriver{rounds: map[string]*objectPullRound{peerID: round}}
+	driver.objectPull = &objectPullDriver{rounds: map[string]*objectPullRound{peerID: round}}
 
 	stale := &catalogPullRequest{}
 	if _, err := driver.HandleGossipHostEvent(ctx, GossipEvent{pullRound: round, tcpCatalog: stale}, now); err != nil {

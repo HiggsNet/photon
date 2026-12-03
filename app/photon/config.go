@@ -194,7 +194,7 @@ func defaultAppConfig() *appConfig {
 	return &appConfig{
 		DataDir:             defaultDataDir,
 		ListenAddr:          fmt.Sprintf("[::]:%d", gossip.DefaultPort),
-		MaxMessageBytes:     gossip.DefaultMaxMessage,
+		MaxMessageBytes:     gossip.DefaultDatagramBudget,
 		MaxSyncRecords:      corestate.DefaultSyncLimits().MaxRecords,
 		ReflectorInterval:   5 * time.Minute,
 		ReflectorTimeout:    3 * time.Second,

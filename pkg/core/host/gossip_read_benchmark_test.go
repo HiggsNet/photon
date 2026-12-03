@@ -60,7 +60,7 @@ func BenchmarkGossipReadPaths(b *testing.B) {
 	}{
 		{"discovery", func() { gossipReadBenchmarkResult = driver.gossipDiscoveryInput("", true) }},
 		{"inbound_path", func() { driver.acceptGossipInboundPath(b.Context(), packet, now, transport) }},
-		{"tcp_zone", func() { gossipReadBenchmarkResult = driver.pulls().serveRequest(zoneRequest, false, now) }},
+		{"tcp_zone", func() { gossipReadBenchmarkResult = driver.serveObjectPullRequest(zoneRequest, false, now) }},
 	}
 	for _, c := range cases {
 		b.Run(c.name, func(b *testing.B) {
@@ -72,7 +72,7 @@ func BenchmarkGossipReadPaths(b *testing.B) {
 					b.Fatal("discovery benchmark did not read the network")
 				}
 			case "inbound_path":
-				if addr := transport.ObservedPeerAddr(path.String()); addr == nil || addr.String() != packet.Addr.String() {
+				if addr := gossipTestPingAddr(b, transport, path.String()); addr != packet.Addr.String() {
 					b.Fatal("inbound benchmark did not validate and publish the peer")
 				}
 			case "tcp_zone":

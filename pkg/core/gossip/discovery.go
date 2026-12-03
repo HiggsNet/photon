@@ -75,12 +75,6 @@ func (e EndpointEntry) UDPAddr() (*net.UDPAddr, error) {
 	return &net.UDPAddr{IP: ip, Port: int(e.Port)}, nil
 }
 
-// ExtractPeerEndpoints scans all verified active zones for endpoint records
-// and returns a map from peer ID (zone name) to endpoint entries.
-func ExtractPeerEndpoints(ns *zone.NetworkState) map[string][]EndpointEntry {
-	return ExtractPeerEndpointsAt(ns, time.Now())
-}
-
 // ExtractPeerEndpointsAt scans all verified active zones for endpoint records
 // and filters endpoints whose TTL/grace window has elapsed.
 func ExtractPeerEndpointsAt(ns *zone.NetworkState, now time.Time) map[string][]EndpointEntry {

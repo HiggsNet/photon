@@ -263,7 +263,7 @@ func TestTransportSendReceiveKnownPeer(t *testing.T) {
 	}
 	defer b.Close()
 
-	a.AddPeer("node-b", b.LocalAddr())
+	a.SetPeers(map[string]*net.UDPAddr{"node-b": b.LocalAddr()})
 	if err := a.Send("node-b", &Message{
 		Type: MessagePing,
 		Ping: &Ping{},
@@ -301,7 +301,7 @@ func TestTransportRejectsUnknownPeer(t *testing.T) {
 	}
 	defer b.Close()
 
-	a.AddPeer("node-b", b.LocalAddr())
+	a.SetPeers(map[string]*net.UDPAddr{"node-b": b.LocalAddr()})
 	if err := a.Send("node-b", &Message{
 		Type: MessagePing,
 		Ping: &Ping{},

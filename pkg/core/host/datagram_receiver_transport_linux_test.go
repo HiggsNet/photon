@@ -1,6 +1,7 @@
 package host_test
 
 import (
+	"net"
 	"testing"
 	"time"
 
@@ -28,8 +29,8 @@ func TestGossipDriverDatagramReceiverAcceptsGossipTransport(t *testing.T) {
 		t.Fatalf("NewTransport(B): %v", err)
 	}
 
-	transportA.AddPeer("test-b", transportB.LocalAddr())
-	transportB.AddPeer("test-a", transportA.LocalAddr())
+	transportA.SetPeers(map[string]*net.UDPAddr{"test-b": transportB.LocalAddr()})
+	transportB.SetPeers(map[string]*net.UDPAddr{"test-a": transportA.LocalAddr()})
 	driver := host.NewGossipDriver(host.NewClock(nil), host.DefaultEventBuffer, nil, host.GossipDriverConfig{})
 	if err := driver.StartUDP(t.Context(), transportB, nil); err != nil {
 		t.Fatalf("StartUDP: %v", err)

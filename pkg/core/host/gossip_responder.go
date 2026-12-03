@@ -58,25 +58,14 @@ func (transfer *ChunkTransferDriver) handleNACK(ctx context.Context, message *go
 	return len(chunks), transfer.queueSend(ctx, message.PeerID, chunks, sender)
 }
 
-func (driver *GossipDriver) configureObjectPull(pulls *ObjectPullDriver) {
-	pulls.source = driver.gossipState
-	pulls.catalog = driver.buildGossipCatalogPage
-	pulls.datagramBudget = func() int {
-		if udp := driver.Transport().UDP(); udp != nil {
-			return udp.MaxMessageBytes()
-		}
-		return driver.GossipConfig().MaxDatagramBytes
-	}
-	pulls.now = func() time.Time { return driver.schedulerForRead().clock.Now() }
-	pulls.log = driver.logGossip
-	pulls.observeAttempt = driver.observeObjectPullAttempt
-	pulls.observeResult = driver.observeObjectPullResult
-}
-
-// serveRequest reads verified snapshots or catalog pages for a remote peer.
-func (pulls *ObjectPullDriver) serveRequest(request *gossip.ObjectPullRequest, allowCatalog bool, now time.Time) *gossip.ObjectPullResponse {
+// serveObjectPullRequest reads verified snapshots or catalog pages for a remote peer.
+func (driver *GossipDriver) serveObjectPullRequest(request *gossip.ObjectPullRequest, allowCatalog bool, now time.Time) *gossip.ObjectPullResponse {
 	if allowCatalog && request != nil && request.Type == gossip.ObjectPullCatalogPage {
-		page, err := pulls.catalog(request.Cursor, pulls.datagramBudget())
+		budget := driver.gossipConfig.MaxDatagramBytes
+		if udp := driver.Transport().UDP(); udp != nil {
+			budget = udp.MaxMessageBytes()
+		}
+		page, err := driver.buildGossipCatalogPage(request.Cursor, budget)
 		if err != nil {
 			return &gossip.ObjectPullResponse{Error: err.Error()}
 		}
@@ -85,9 +74,9 @@ func (pulls *ObjectPullDriver) serveRequest(request *gossip.ObjectPullRequest, a
 		}
 		return &gossip.ObjectPullResponse{OK: true, CatalogPage: page}
 	}
-	response := gossip.BuildObjectPullResponse(pulls.source, request, now)
+	response := gossip.BuildObjectPullResponse(driver.gossipState, request, now)
 	if response.OK && response.Snapshot != nil {
-		pulls.log(slog.LevelDebug, "lookup_snapshot", "", "object_pull", nil, map[string]any{"zone": request.Zone.String(), "records": len(response.Snapshot.Records)})
+		driver.logGossip(slog.LevelDebug, "lookup_snapshot", "", "object_pull", nil, map[string]any{"zone": request.Zone.String(), "records": len(response.Snapshot.Records)})
 	}
 	return response
 }

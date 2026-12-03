@@ -100,19 +100,19 @@ func testGossipColdCatalog(t *testing.T, pullsAtTimeout int) {
 			}
 		}
 	}
-	executor := NewObjectPullDriver(TCPClientConfig{
+	short := TCPClientConfig{
 		Client: client, Now: clock.Now,
 		Discovery: func(string) GossipDiscoveryInput {
 			return GossipDiscoveryInput{Network: store.ReadView().State.Network, Bootstrap: map[string]*net.UDPAddr{"bootstrap": {IP: net.ParseIP("127.0.0.1"), Port: 1}}}
 		},
 		// This test concerns scheduling rather than the separate traffic quota.
 		Quota: gossip.QuotaConfig{ByteRate: 8 << 20, ByteBurst: 8 << 20, ObjectRate: 1000, ObjectBurst: 1000},
-	})
+	}
 	workers := 4
 	if pullsAtTimeout == 1 {
 		workers = 1
 	}
-	if err := driver.StartTCP(t.Context(), TCPConfig{ObjectPull: executor, Workers: workers, QueueSize: 64}); err != nil {
+	if err := driver.StartTCP(t.Context(), TCPConfig{Short: short, Workers: workers, QueueSize: 64}); err != nil {
 		t.Fatal(err)
 	}
 	driver.Gossip.NewSession("bootstrap")
@@ -210,8 +210,8 @@ func testGossipColdCatalog(t *testing.T, pullsAtTimeout int) {
 					t.Fatalf("draining round emitted more than PONG: response=%#v error=%v", response, err)
 				}
 			}
-			if driver.Gossip.Session("bootstrap") != nil || !driver.Gossip.PendingHint("bootstrap") {
-				t.Fatal("follow-up was not deferred while the old round's workers were still active")
+			if driver.Gossip.Session("bootstrap") != nil {
+				t.Fatal("follow-up started while the old round's workers were still active")
 			}
 			expired = true
 			releaseWorkers()

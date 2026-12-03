@@ -96,8 +96,8 @@ func TestDaemonEventLoopSyncSession(t *testing.T) {
 		t.Fatalf("Listen(B): %v", err)
 	}
 	defer transportB.Close()
-	transportA.AddPeer(configB.PeerID, transportB.LocalAddr())
-	transportB.AddPeer(configA.PeerID, transportA.LocalAddr())
+	transportA.SetPeers(map[string]*net.UDPAddr{configB.PeerID: transportB.LocalAddr()})
+	transportB.SetPeers(map[string]*net.UDPAddr{configA.PeerID: transportA.LocalAddr()})
 	configA.ListenAddr = transportA.LocalAddr().String()
 	configB.ListenAddr = transportB.LocalAddr().String()
 	configA.Bootstrap = []syncConfigPeer{{ID: configB.PeerID, Addr: transportB.LocalAddr().String()}}
@@ -136,10 +136,6 @@ func TestDaemonEventLoopSyncSession(t *testing.T) {
 	serviceB.Config.ProxyDirectorySocket = filepath.Join(t.TempDir(), "proxy.sock")
 	serviceB.Config.ProxyPublishSocket = filepath.Join(t.TempDir(), "proxy-publish.sock")
 	setTestGossipTransport(t, serviceB, transportB)
-	clock := newFakeClock(now)
-	serviceA.gossipDriver.ResetScheduler(clock)
-	serviceB.gossipDriver.ResetScheduler(clock)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := startGossipTCP(ctx, serviceA); err != nil {
@@ -166,7 +162,6 @@ func TestDaemonEventLoopSyncSession(t *testing.T) {
 		if (a == nil || a.Done()) && (b == nil || b.Done()) {
 			break
 		}
-		clock.Advance(5 * time.Second)
 	}
 	if serviceA.gossipDriver.Gossip.Session(configB.PeerID) != nil || serviceB.gossipDriver.Gossip.Session(configA.PeerID) != nil {
 		t.Fatal("completed two-node sync retained an active session")

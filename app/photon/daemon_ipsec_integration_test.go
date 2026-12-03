@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net"
 	"path/filepath"
 	"testing"
 	"time"
@@ -32,8 +33,8 @@ func TestDaemonABPublishesGossipsAndReconcilesIPsecRecords(t *testing.T) {
 		t.Fatalf("Listen(B): %v", err)
 	}
 	defer transportB.Close()
-	transportA.AddPeer(configB.PeerID, transportB.LocalAddr())
-	transportB.AddPeer(configA.PeerID, transportA.LocalAddr())
+	transportA.SetPeers(map[string]*net.UDPAddr{configB.PeerID: transportB.LocalAddr()})
+	transportB.SetPeers(map[string]*net.UDPAddr{configA.PeerID: transportA.LocalAddr()})
 	configA.ListenAddr = transportA.LocalAddr().String()
 	configB.ListenAddr = transportB.LocalAddr().String()
 	configA.Bootstrap = []syncConfigPeer{{ID: configB.PeerID, Addr: transportB.LocalAddr().String()}}

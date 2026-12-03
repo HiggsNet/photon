@@ -31,7 +31,8 @@ func TestGossipUDPImmediateFailureFallsBackAndRemembersAddress(t *testing.T) {
 	}
 	v6 := &net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 33434}
 	v4 := &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 33434}
-	transport.SetPeerAddrs("peer", []*net.UDPAddr{v6, v4})
+	transport.AddKnownPeerID("peer")
+	transport.ReplaceDiscoveryAddrs(map[string][]*net.UDPAddr{"peer": {v6, v4}}, nil)
 	for range 2 {
 		if err := transport.Send("peer", &gossip.Message{Type: gossip.MessagePing, Ping: &gossip.Ping{}}); err != nil {
 			t.Fatal(err)
@@ -40,7 +41,7 @@ func TestGossipUDPImmediateFailureFallsBackAndRemembersAddress(t *testing.T) {
 	if got := d.writeAddrs; len(got) != 3 || got[0].String() != v6.String() || got[1].String() != v4.String() || got[2].String() != v4.String() {
 		t.Fatalf("write attempts = %v, want IPv6, IPv4, IPv4", got)
 	}
-	if transport.AddrFailureCount("peer", v6) != 1 || len(events) != 3 || events[0].Error == "" || events[0].Addr != v6.String() {
+	if transport.PeerAddrStates("peer")[v6.String()].FailureCount != 1 || len(events) != 3 || events[0].Error == "" || events[0].Addr != v6.String() {
 		t.Fatalf("failure not retained/logged: health=%v events=%v", transport.PeerAddrStates("peer"), events)
 	}
 }
@@ -52,7 +53,8 @@ func TestGossipUDPTimeoutOverridesRecentSuccess(t *testing.T) {
 	transport, _ := bindMemoryGossipTransport(t, driver, "peer-a")
 	v6 := &net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 33434}
 	v4 := &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 33434}
-	transport.SetPeerAddrs("peer-a", []*net.UDPAddr{v6, v4})
+	transport.AddKnownPeerID("peer-a")
+	transport.ReplaceDiscoveryAddrs(map[string][]*net.UDPAddr{"peer-a": {v6, v4}}, nil)
 	transport.RecordAddrSuccess("peer-a", v6)
 	driver.Gossip.NewSession("peer-a")
 	if _, err := driver.HandleGossipHostEvent(t.Context(), GossipEvent{Value: &gossip.SyncTimerEvent{PeerID: "peer-a"}}, clock.Now()); err != nil {
@@ -98,7 +100,7 @@ func TestGossipTCPFallsBackAndRemembersReachability(t *testing.T) {
 		}
 		return &gossip.ObjectPullResponse{OK: true, Snapshot: &corestate.ZoneSnapshot{Zone: req.Zone}}, nil
 	}}
-	executor := NewObjectPullDriver(TCPClientConfig{Client: client, Discovery: func(string) GossipDiscoveryInput { return input }, Now: func() time.Time { return now }})
+	executor := NewTCPObjectPullClient(TCPClientConfig{Client: client, Discovery: func(string) GossipDiscoveryInput { return input }, Now: func() time.Time { return now }})
 	for range 2 {
 		result := executor.PullObject(t.Context(), gossip.StartObjectPullAction{PeerID: "peer.catofes.", Zone: "peer.catofes."})
 		if result.Err != nil || result.Addr != "192.0.2.1:33434" || result.Snapshot == nil || result.Unreachable {
@@ -111,9 +113,13 @@ func TestGossipTCPFallsBackAndRemembersReachability(t *testing.T) {
 	}
 	// Idle history expires, allowing the discovery order to be tried again.
 	now = now.Add(tcpAddressTTL + time.Second)
-	addresses := executor.transport.short.orderAddresses("peer.catofes.", ResolveGossipObjectPullAddresses(input, "peer.catofes.", now), now)
-	if len(executor.transport.peers.peers) != 0 || addresses[0] != "[2001:db8::1]:33434" {
-		t.Fatalf("expired history = %v, addresses = %v", executor.transport.peers.peers, addresses)
+	addresses := executor.peers.tcpAddresses(input, "peer.catofes.", now)
+	if addresses[0] != "[2001:db8::1]:33434" {
+		t.Fatalf("expired history = %v, addresses = %v", executor.peers.peers, addresses)
+	}
+	executor.peers.recordTCPAddress("other.catofes.", "192.0.2.2:33434", now, true)
+	if executor.peers.peers["peer.catofes."] != nil {
+		t.Fatal("expired peer retained after address maintenance")
 	}
 }
 
@@ -126,7 +132,7 @@ func TestGossipTCPTimeoutReservesBudgetForFallback(t *testing.T) {
 		}
 		return &gossip.ObjectPullResponse{OK: true, Snapshot: &corestate.ZoneSnapshot{Zone: req.Zone}}, ctx.Err()
 	}}
-	executor := NewObjectPullDriver(TCPClientConfig{Client: client, Discovery: func(string) GossipDiscoveryInput { return input }})
+	executor := NewTCPObjectPullClient(TCPClientConfig{Client: client, Discovery: func(string) GossipDiscoveryInput { return input }})
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
 	result := executor.PullObject(ctx, gossip.StartObjectPullAction{PeerID: "peer.catofes.", Zone: "peer.catofes."})
@@ -142,7 +148,7 @@ func TestGossipTCPDoesNotRetryProtocolFailuresOrCancellation(t *testing.T) {
 			client := &addressFallbackClient{exchange: func(context.Context, string, *gossip.ObjectPullRequest) (*gossip.ObjectPullResponse, error) {
 				return &gossip.ObjectPullResponse{OK: mode != "rejected", Snapshot: &corestate.ZoneSnapshot{Zone: "other.catofes."}}, nil
 			}}
-			executor := NewObjectPullDriver(TCPClientConfig{Client: client, Discovery: func(string) GossipDiscoveryInput { return input }})
+			executor := NewTCPObjectPullClient(TCPClientConfig{Client: client, Discovery: func(string) GossipDiscoveryInput { return input }})
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			wantAttempts := 1
@@ -155,6 +161,27 @@ func TestGossipTCPDoesNotRetryProtocolFailuresOrCancellation(t *testing.T) {
 				t.Fatalf("result = %#v, attempts = %v", result, client.attempts)
 			}
 		})
+	}
+}
+
+func TestGossipLongTCPDialCancellationLeavesAddressHealthAlone(t *testing.T) {
+	input := dualAddressDiscovery(t, time.Now())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := NewTCPObjectPullClient(TCPClientConfig{})
+	var attempts int
+	transport := &tcpTransport{
+		now: time.Now, peers: client.peers, short: client,
+		discovery: func(string) GossipDiscoveryInput { return input },
+		dial: func(ctx context.Context, _ string) (net.Conn, error) {
+			attempts++
+			cancel()
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: ctx.Err()}
+		},
+	}
+	session, err := transport.dialPeer(ctx, "peer.catofes.", false)
+	if session != nil || !errors.Is(err, context.Canceled) || attempts != 1 || len(client.peers.peers) != 0 {
+		t.Fatalf("canceled dial: session = %v, error = %v, attempts = %d, peers = %v", session, err, attempts, client.peers.peers)
 	}
 }
 

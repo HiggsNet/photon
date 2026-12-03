@@ -17,7 +17,6 @@ type Transport struct {
 	cancelUDP  context.CancelFunc
 	udpWorkers sync.WaitGroup
 	tcp        *tcpTransport
-	short      *tcpClient
 	peers      peerTable
 }
 
