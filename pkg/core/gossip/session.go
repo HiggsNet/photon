@@ -36,6 +36,7 @@ const (
 	MinCatalogPageTimeout = 250 * time.Millisecond
 	MinRoundTimeout       = 5 * time.Second
 	ObjectPullBudget      = 5 * time.Second
+	LongObjectPullBudget  = 45 * time.Second
 	InitialRTT            = 1 * time.Second
 	TimerKindRound        = "round"
 	TimerKindCatalogPage  = "catalog_page"
@@ -350,7 +351,7 @@ func (s *SyncSession) handleCatalogSummary(peerID string, summary *corestate.Cat
 	s.lastCatalogCursor = ""
 	return []SyncAction{
 		SendFetchCatalogPageAction{PeerID: peerID},
-		StartTimerAction{PeerID: peerID, Kind: TimerKindCatalogPage, Deadline: now.Add(s.catalogPageTimeout())},
+		StartTimerAction{PeerID: peerID, Kind: TimerKindCatalogPage, Deadline: now.Add(s.CatalogPageTimeout())},
 	}
 }
 
@@ -396,7 +397,7 @@ func (s *SyncSession) onCatalogPageReceived(e *CatalogPageReceivedEvent, now tim
 	s.lastCatalogCursor = e.Page.NextCursor
 	if e.Page.NextCursor != "" {
 		actions = append(actions, SendFetchCatalogPageAction{PeerID: e.PeerID, Cursor: e.Page.NextCursor})
-		actions = append(actions, StartTimerAction{PeerID: e.PeerID, Kind: TimerKindCatalogPage, Deadline: now.Add(s.catalogPageTimeout())})
+		actions = append(actions, StartTimerAction{PeerID: e.PeerID, Kind: TimerKindCatalogPage, Deadline: now.Add(s.CatalogPageTimeout())})
 		actions = append(actions, StartTimerAction{PeerID: e.PeerID, Kind: TimerKindRound, Deadline: now.Add(s.roundTimeout())})
 		return actions, nil
 	}
@@ -417,7 +418,7 @@ func (s *SyncSession) onCatalogPageReceived(e *CatalogPageReceivedEvent, now tim
 	// own shorter deadline; a successful wave does not restart this clock.
 	budget := s.roundTimeout()
 	for path := range s.pendingZones {
-		budget += ObjectPullBudget + s.chunkTimeout(path)
+		budget += LongObjectPullBudget + s.chunkTimeout(path)
 	}
 	actions = append(actions, CancelTimerAction{PeerID: e.PeerID, Kind: TimerKindCatalogPage},
 		StartTimerAction{PeerID: e.PeerID, Kind: TimerKindRound, Deadline: now.Add(budget)})
@@ -656,7 +657,7 @@ func (s *SyncSession) refreshCatalog(peerID string, now time.Time) []SyncAction 
 	// the complete replacement catalog determines the next finite object budget.
 	return []SyncAction{
 		SendFetchCatalogPageAction{PeerID: peerID},
-		StartTimerAction{PeerID: peerID, Kind: TimerKindCatalogPage, Deadline: now.Add(s.catalogPageTimeout())},
+		StartTimerAction{PeerID: peerID, Kind: TimerKindCatalogPage, Deadline: now.Add(s.CatalogPageTimeout())},
 		StartTimerAction{PeerID: peerID, Kind: TimerKindRound, Deadline: now.Add(s.roundTimeout())},
 	}
 }
@@ -722,9 +723,9 @@ func (s *SyncSession) Fail(err error) {
 	s.lastError = err
 }
 
-func (s *SyncSession) catalogPageTimeout() time.Duration {
-	d := max(time.Duration(kCatalogPageTimeoutMultiplier)*s.EstimatedRTT(), MinCatalogPageTimeout)
-	return d
+// CatalogPageTimeout gives a UDP request one RTT-based response window.
+func (s *SyncSession) CatalogPageTimeout() time.Duration {
+	return max(time.Duration(kCatalogPageTimeoutMultiplier)*s.EstimatedRTT(), MinCatalogPageTimeout)
 }
 
 func (s *SyncSession) roundTimeout() time.Duration {

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/HiggsNet/photon/pkg/core/gossip"
@@ -28,6 +29,7 @@ type tcpSession struct {
 	sent      chan tcpWrite
 	done      chan struct{}
 	closeOnce sync.Once
+	lastRead  atomic.Int64 // monotonic duration since connected
 
 	mu      sync.Mutex
 	nextID  uint64
@@ -59,7 +61,7 @@ func (s *tcpSession) failure() error {
 	return s.err
 }
 
-func (s *tcpSession) exchange(ctx context.Context, request *gossip.ObjectPullRequest) (*gossip.ObjectPullResponse, error) {
+func (s *tcpSession) exchange(ctx context.Context, request *gossip.ObjectPullRequest, idleBudget time.Duration) (*gossip.ObjectPullResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -91,23 +93,49 @@ func (s *tcpSession) exchange(ctx context.Context, request *gossip.ObjectPullReq
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	select {
-	case response := <-reply:
-		return response, nil
-	case <-s.done:
-		// A peer can close immediately after its final complete response.
+	started := time.Since(s.connected)
+	idle := time.NewTimer(idleBudget)
+	defer idle.Stop()
+	for {
+		var err error
+		select {
+		case response := <-reply:
+			return response, nil
+		case <-s.done:
+			err = s.failure()
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-idle.C:
+			if err = ctx.Err(); err != nil {
+				break
+			}
+			// Frames share one ordered stream. Bytes for an earlier frame also
+			// make progress toward reaching the requested response.
+			last := max(started, time.Duration(s.lastRead.Load()))
+			if remaining := idleBudget - (time.Since(s.connected) - last); remaining > 0 {
+				idle.Reset(remaining)
+				continue
+			}
+			err = fmt.Errorf("gossip TCP response stalled: %w", context.DeadlineExceeded)
+		}
 		select {
 		case response := <-reply:
 			return response, nil
 		default:
-			return nil, s.failure()
 		}
-	case <-ctx.Done():
-		if request.Type != gossip.ObjectPullCatalogPage && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if request.Type != gossip.ObjectPullCatalogPage && errors.Is(err, context.DeadlineExceeded) {
 			s.close(errTCPObjectPullDisconnected)
 		}
-		return nil, ctx.Err()
+		return nil, err
 	}
+}
+
+func (s *tcpSession) Read(data []byte) (int, error) {
+	n, err := s.conn.Read(data)
+	if n > 0 {
+		s.lastRead.Store(int64(time.Since(s.connected)))
+	}
+	return n, err
 }
 
 func (s *tcpSession) run(ctx context.Context, serve chan struct{}, respond func(*gossip.ObjectPullRequest) *gossip.ObjectPullResponse) {
@@ -134,9 +162,9 @@ func (s *tcpSession) run(ctx context.Context, serve chan struct{}, respond func(
 	}()
 	for {
 		if s.protocol == gossip.ObjectPullBootstrapALPN {
-			_ = s.conn.SetReadDeadline(time.Now().Add(3 * gossip.ObjectPullBudget))
+			_ = s.conn.SetReadDeadline(time.Now().Add(2 * gossip.LongObjectPullBudget))
 		}
-		frame, err := gossip.ReadObjectPullFrame(s.conn)
+		frame, err := gossip.ReadObjectPullFrame(s)
 		if err != nil {
 			// Decode errors are protocol failures. EOF and socket errors can
 			// use another path or the existing compatibility transport.
@@ -179,7 +207,7 @@ func (s *tcpSession) write(item tcpWrite, serve chan struct{}, respond func(*gos
 		}
 		frame.Request = nil
 	}
-	if err := s.conn.SetWriteDeadline(time.Now().Add(gossip.ObjectPullBudget)); err != nil {
+	if err := s.conn.SetWriteDeadline(time.Now().Add(gossip.LongObjectPullBudget)); err != nil {
 		return err
 	}
 	return gossip.WriteObjectPullFrame(s.conn, frame)

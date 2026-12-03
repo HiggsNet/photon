@@ -61,16 +61,13 @@ func (transfer *ChunkTransferDriver) handleNACK(ctx context.Context, message *go
 // serveObjectPullRequest reads verified snapshots or catalog pages for a remote peer.
 func (driver *GossipDriver) serveObjectPullRequest(request *gossip.ObjectPullRequest, allowCatalog bool, now time.Time) *gossip.ObjectPullResponse {
 	if allowCatalog && request != nil && request.Type == gossip.ObjectPullCatalogPage {
-		budget := driver.gossipConfig.MaxDatagramBytes
-		if udp := driver.Transport().UDP(); udp != nil {
-			budget = udp.MaxMessageBytes()
+		catalog := driver.readGossipCatalog()
+		if catalog == nil {
+			return &gossip.ObjectPullResponse{Error: "catalog unavailable"}
 		}
-		page, err := driver.buildGossipCatalogPage(request.Cursor, budget)
+		page, err := gossip.CatalogPageForTCP(catalog.Digests, request.Cursor)
 		if err != nil {
 			return &gossip.ObjectPullResponse{Error: err.Error()}
-		}
-		if page == nil {
-			return &gossip.ObjectPullResponse{Error: "catalog unavailable"}
 		}
 		return &gossip.ObjectPullResponse{OK: true, CatalogPage: page}
 	}

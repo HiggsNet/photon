@@ -116,11 +116,11 @@ func (p *tcpTransport) verifyBootstrapProof(path zone.ZonePath, public ed25519.P
 	return authorizeGossipTCPKey(path, network.Zones[path].Authority, public, now)
 }
 
-func (p *tcpTransport) dialBootstrap(round *objectPullRound, peer string) (*tcpSession, error) {
+func (p *tcpTransport) dialBootstrap(ctx context.Context, round *objectPullRound, peer string) (*tcpSession, error) {
 	if p.state.IsZoneRevoked(zone.ZonePath(p.local), p.now()) || p.state.IsZoneRevoked(zone.ZonePath(peer), p.now()) {
 		return nil, zone.ErrZoneRevoked
 	}
-	session, err := p.dialPeer(round.ctx, peer, true)
+	session, err := p.dialPeer(ctx, peer, true)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +140,7 @@ func (p *tcpTransport) dialBootstrap(round *objectPullRound, peer string) (*tcpS
 	return session, nil
 }
 
-func (p *tcpTransport) exchangeBootstrap(ctx context.Context, session *tcpSession, request *gossip.ObjectPullRequest) (*gossip.ObjectPullResponse, tcpExchangeResult, error) {
+func (p *tcpTransport) exchangeBootstrap(ctx context.Context, session *tcpSession, request *gossip.ObjectPullRequest, idleBudget time.Duration) (*gossip.ObjectPullResponse, tcpExchangeResult, error) {
 	result := tcpExchangeResult{addr: session.conn.RemoteAddr().String(), path: "tcp-long-bootstrap"}
 	if p.state.IsZoneRevoked(zone.ZonePath(p.local), p.now()) || p.state.IsZoneRevoked(zone.ZonePath(session.peer), p.now()) {
 		session.close(zone.ErrZoneRevoked)
@@ -160,7 +160,7 @@ func (p *tcpTransport) exchangeBootstrap(ctx context.Context, session *tcpSessio
 			return nil, result, err
 		}
 	}
-	reply, err := session.exchange(ctx, request)
+	reply, err := session.exchange(ctx, request, idleBudget)
 	if err == nil && request.Type != gossip.ObjectPullCatalogPage {
 		err = p.short.accountResponse(session.peer, reply, &result, time.Now())
 	}

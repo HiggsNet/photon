@@ -24,36 +24,19 @@ type catalogPullResult struct {
 	err      error
 }
 
-func (driver *GossipDriver) submitBootstrapCatalog(session *gossip.SyncSession, outbound gossip.OutboundMessage) error {
-	if !driver.isGossipBootstrapPeer(outbound.PeerID) {
+func (driver *GossipDriver) submitTCPCatalog(session *gossip.SyncSession, outbound gossip.OutboundMessage, bootstrap bool) error {
+	budget := gossip.LongObjectPullBudget
+	if bootstrap && !driver.isGossipBootstrapPeer(outbound.PeerID) {
 		return fmt.Errorf("auto-join peer %s is not a configured bootstrap", outbound.PeerID)
 	}
-	request := &catalogPullRequest{peerID: outbound.PeerID, cursor: outbound.Message.FetchCatalogPage.Cursor, bootstrap: true}
+	if bootstrap {
+		budget += tcpConnectBudget
+	}
+	request := &catalogPullRequest{
+		peerID: outbound.PeerID, cursor: outbound.Message.FetchCatalogPage.Cursor,
+		deadline: time.Now().Add(budget), bootstrap: bootstrap,
+	}
 	return driver.submitGossipPullJob(session, objectPullJob{catalog: request})
-}
-
-// Queue catalog I/O on the same bounded workers as Zone pulls. Reserve part
-// of the existing page deadline for the UDP fallback.
-func (driver *GossipDriver) submitGossipTCPCatalog(session *gossip.SyncSession, outbound gossip.OutboundMessage, timers []gossip.SyncAction) bool {
-	if outbound.Message.Type != gossip.MessageFetchCatalogPage || !driver.transport.tcpForRead().canPullCatalog(outbound.PeerID) {
-		return false
-	}
-	for _, action := range timers {
-		timer, ok := action.(gossip.StartTimerAction)
-		if !ok || timer.Kind != gossip.TimerKindCatalogPage || timer.PeerID != outbound.PeerID {
-			continue
-		}
-		remaining := timer.Deadline.Sub(driver.schedulerForRead().clock.Now())
-		if remaining <= 0 {
-			return false
-		}
-		request := &catalogPullRequest{
-			peerID: outbound.PeerID, cursor: outbound.Message.FetchCatalogPage.Cursor,
-			deadline: time.Now().Add(remaining / 2),
-		}
-		return driver.submitGossipPullJob(session, objectPullJob{catalog: request}) == nil
-	}
-	return false
 }
 
 func (p *tcpTransport) canPullCatalog(peerID string) bool {
@@ -76,13 +59,14 @@ func (p *tcpTransport) canPullCatalog(peerID string) bool {
 
 func (pulls *objectPullDriver) pullCatalog(round *objectPullRound, job *catalogPullRequest) *catalogPullResult {
 	result := &catalogPullResult{request: job}
+	ctx, cancel := context.WithDeadline(round.ctx, job.deadline)
+	defer cancel()
 	var session *tcpSession
-	deadline := job.deadline
 	if job.bootstrap {
 		session = round.bootstrapConnection()
 		if session == nil {
 			var err error
-			session, err = pulls.tcp.dialBootstrap(round, job.peerID)
+			session, err = pulls.tcp.dialBootstrap(ctx, round, job.peerID)
 			if err != nil {
 				result.err = fmt.Errorf("auto-join TLS: %w", err)
 				return result
@@ -91,12 +75,12 @@ func (pulls *objectPullDriver) pullCatalog(round *objectPullRound, job *catalogP
 			round.bootstrap = session
 			round.mu.Unlock()
 		}
-		deadline = time.Now().Add(gossip.ObjectPullBudget)
+		replyCtx, cancelReply := context.WithTimeout(ctx, gossip.LongObjectPullBudget)
+		defer cancelReply()
+		ctx = replyCtx
 	}
-	ctx, cancel := context.WithDeadline(round.ctx, deadline)
-	defer cancel()
 	request := &gossip.ObjectPullRequest{Type: gossip.ObjectPullCatalogPage, Cursor: job.cursor}
-	response, exchange, err := pulls.tcp.exchangeTCP(ctx, job.peerID, request, session)
+	response, exchange, err := pulls.tcp.exchangeTCP(ctx, job.peerID, request, session, round.tcpIdleBudget)
 	if err != nil && job.bootstrap {
 		err = fmt.Errorf("auto-join catalog: %w", err)
 	}
@@ -106,7 +90,7 @@ func (pulls *objectPullDriver) pullCatalog(round *objectPullRound, job *catalogP
 
 // finishTCPCatalog runs after the host has matched the result to its current
 // request. The host chooses whether to deliver a page, retry over UDP, or fail.
-func (driver *GossipDriver) finishTCPCatalog(ctx context.Context, result *catalogPullResult, sender GossipSender) gossip.SyncEvent {
+func (driver *GossipDriver) finishTCPCatalog(ctx context.Context, session *gossip.SyncSession, result *catalogPullResult, sender GossipSender) gossip.SyncEvent {
 	request, reply, err := result.request, result.response, result.err
 	peerID, cursor := request.peerID, request.cursor
 	if err == nil && reply != nil && reply.OK && reply.CatalogPage != nil && reply.Snapshot == nil {
@@ -115,11 +99,20 @@ func (driver *GossipDriver) finishTCPCatalog(ctx context.Context, result *catalo
 	}
 	unavailable := err == nil && reply == nil && result.path == ""
 	if !request.bootstrap && (unavailable || errors.Is(err, errTCPObjectPullDisconnected) || errors.Is(err, context.DeadlineExceeded)) {
+		// This phase starts when the UDP request is sent, independently of
+		// the time already spent on TCP. The page timer bounds it.
+		_, _ = driver.ApplyGossipTimerAction(gossip.CancelTimerAction{PeerID: peerID, Kind: gossip.TimerKindRound})
 		outbound := gossip.OutboundMessage{PeerID: peerID, Message: &gossip.Message{
 			Type: gossip.MessageFetchCatalogPage, FetchCatalogPage: &gossip.FetchCatalogPage{Cursor: cursor},
 		}}
 		if err := sender.SendGossip(ctx, outbound); err != nil {
 			driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseSend, PeerID: peerID, Err: err})
+		}
+		deadline := driver.schedulerForRead().clock.Now().Add(session.CatalogPageTimeout())
+		if _, err := driver.ApplyGossipTimerAction(gossip.StartTimerAction{
+			PeerID: peerID, Kind: gossip.TimerKindCatalogPage, Deadline: deadline,
+		}); err != nil {
+			driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseTimer, PeerID: peerID, Err: err})
 		}
 		return nil
 	}

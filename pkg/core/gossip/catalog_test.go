@@ -3,7 +3,10 @@ package gossip
 import (
 	"bytes"
 	"errors"
+	"io"
 	"math"
+	"slices"
+	"strconv"
 	"testing"
 
 	corestate "github.com/HiggsNet/photon/pkg/core/state"
@@ -92,6 +95,50 @@ func TestCatalogPageForDigestsFailsClosedForOversizedEntry(t *testing.T) {
 	_, err := CatalogPageForDigests(entries, "", 80, "node-a.catofes.")
 	if !errors.Is(err, ErrCatalogPageTooLarge) {
 		t.Fatalf("CatalogPageForDigests err=%v, want ErrCatalogPageTooLarge", err)
+	}
+}
+
+func TestCatalogPageForDigestsExactBudget(t *testing.T) {
+	entry := corestate.ZoneDigest{Zone: "node.catofes.", RootHash: make([]byte, 32)}
+	entries := slices.Repeat([]corestate.ZoneDigest{entry}, 110)
+	const start = 84
+	const end = 100 // 16 entries and a three-digit cursor change the wire size.
+	candidate := &corestate.CatalogPage{
+		CatalogRoot: corestate.CatalogRoot(entries), Entries: entries[start:end], NextCursor: strconv.Itoa(end),
+	}
+	const sender = "node-a.catofes."
+	budget, err := WireEncodeSizeForPeer(&Message{Type: MessageCatalogPage, CatalogPage: candidate}, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scenario := range []struct{ budget, end int }{{budget, end}, {budget - 1, end - 1}} {
+		page, err := CatalogPageForDigests(entries, strconv.Itoa(start), scenario.budget, sender)
+		if err != nil || page.NextCursor != strconv.Itoa(scenario.end) || len(page.Entries) != scenario.end-start {
+			t.Fatalf("budget %d: page=%+v err=%v", scenario.budget, page, err)
+		}
+	}
+}
+
+func TestTCPCatalogPageStopsAtFrameLimitAndResumes(t *testing.T) {
+	entry := corestate.ZoneDigest{Zone: "node.catofes.", RootHash: make([]byte, 32)}
+	entries := slices.Repeat([]corestate.ZoneDigest{entry}, maxObjectPullFrame/len(entry.RootHash)+1)
+	page, err := CatalogPageForTCP(entries, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.NextCursor != strconv.Itoa(len(page.Entries)) || len(page.Entries) <= math.MaxUint16 {
+		t.Fatalf("first page entries=%d, cursor=%q", len(page.Entries), page.NextCursor)
+	}
+	frame := ObjectPullFrame{ID: math.MaxUint64, Response: &ObjectPullResponse{OK: true, CatalogPage: page}}
+	if err := WriteObjectPullFrame(io.Discard, frame); err != nil {
+		t.Fatal(err)
+	}
+	next, err := CatalogPageForTCP(entries, page.NextCursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.NextCursor != "" || len(page.Entries)+len(next.Entries) != len(entries) || !bytes.Equal(page.CatalogRoot, next.CatalogRoot) {
+		t.Fatalf("first=%d next=%d cursor=%q", len(page.Entries), len(next.Entries), next.NextCursor)
 	}
 }
 

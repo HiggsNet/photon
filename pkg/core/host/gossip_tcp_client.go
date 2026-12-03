@@ -108,12 +108,12 @@ type tcpExchangeResult struct {
 	unreachable bool
 }
 
-func (tcp *tcpTransport) exchangeTCP(ctx context.Context, peer string, request *gossip.ObjectPullRequest, bootstrap *tcpSession) (*gossip.ObjectPullResponse, tcpExchangeResult, error) {
+func (tcp *tcpTransport) exchangeTCP(ctx context.Context, peer string, request *gossip.ObjectPullRequest, bootstrap *tcpSession, idleBudget time.Duration) (*gossip.ObjectPullResponse, tcpExchangeResult, error) {
 	if bootstrap != nil {
-		return tcp.exchangeBootstrap(ctx, bootstrap, request)
+		return tcp.exchangeBootstrap(ctx, bootstrap, request, idleBudget)
 	}
 	if request.Type == gossip.ObjectPullCatalogPage {
-		reply, addr, path, err := tcp.exchangeLong(ctx, peer, request, len(request.Cursor)+32)
+		reply, addr, path, err := tcp.exchangeLong(ctx, peer, request, len(request.Cursor)+32, idleBudget)
 		return reply, tcpExchangeResult{addr: addr, path: path}, err
 	}
 	client := tcp.short
@@ -121,7 +121,7 @@ func (tcp *tcpTransport) exchangeTCP(ctx context.Context, peer string, request *
 	if err != nil {
 		return nil, tcpExchangeResult{}, err
 	}
-	reply, addr, path, err := tcp.exchangeLong(ctx, peer, request, size)
+	reply, addr, path, err := tcp.exchangeLong(ctx, peer, request, size, idleBudget)
 	if path != "" {
 		result := tcpExchangeResult{addr: addr, path: path}
 		if err == nil {
@@ -134,6 +134,8 @@ func (tcp *tcpTransport) exchangeTCP(ctx context.Context, peer string, request *
 }
 
 func (client *TCPObjectPullClient) exchangeShort(ctx context.Context, peer string, request *gossip.ObjectPullRequest, requestBytes int) (*gossip.ObjectPullResponse, tcpExchangeResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, gossip.ObjectPullBudget)
+	defer cancel()
 	input := client.config.Discovery(peer)
 	if input.Network == nil {
 		return nil, tcpExchangeResult{}, fmt.Errorf("no committed state for peer %s", peer)

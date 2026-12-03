@@ -67,7 +67,7 @@ func TestGossipSnapshotConflictsWarnEvenWithoutNetworkChanges(t *testing.T) {
 					CurrentHash: []byte{0xaa}, IncomingHash: []byte{0xbb},
 				}}
 			}
-			state := &memoryGossipStateStore{applyResult: corestate.RemoteBatchResult{
+			state := &memoryGossipStateStore{views: []corestate.View{loadedManagedGossipState("local.")}, applyResult: corestate.RemoteBatchResult{
 				Outcomes: []corestate.RemoteApplyOutcome{{Zone: "remote.", Result: apply}},
 			}}
 			var logs []capturedGossipLog
@@ -75,7 +75,7 @@ func TestGossipSnapshotConflictsWarnEvenWithoutNetworkChanges(t *testing.T) {
 				Log: gossipLogCapture(func(log capturedGossipLog) { logs = append(logs, log) }),
 			})
 			defer driver.Stop()
-			result, err := driver.applyGossipSnapshots(t.Context(), "relay.", []gossip.ApplySnapshotAction{{Snapshot: &corestate.ZoneSnapshot{Zone: "remote."}}}, "local.")
+			result, err := driver.applyGossipSnapshots(t.Context(), "relay.", []gossip.ApplySnapshotAction{{Snapshot: &corestate.ZoneSnapshot{Zone: "remote."}}})
 			if err != nil || result.NetworkChanged || len(result.Events) != 1 {
 				t.Fatalf("conflict changed snapshot completion: %+v, %v", result, err)
 			}
@@ -261,7 +261,7 @@ func TestGossipDriverExecuteGossipActionsUsesCommonOrdering(t *testing.T) {
 		gossip.StartTimerAction{PeerID: "peer-a", Kind: gossip.TimerKindRound, Deadline: deadline},
 	}
 
-	result := driver.ExecuteGossipActions(context.Background(), session, driver.readGossipCatalog(), actions, controller)
+	result := driver.ExecuteGossipActions(context.Background(), session, actions, controller)
 	if !result.NetworkChanged {
 		t.Fatalf("result = %#v", result)
 	}
@@ -269,8 +269,8 @@ func TestGossipDriverExecuteGossipActionsUsesCommonOrdering(t *testing.T) {
 	if !slices.Equal(controller.trace, wantTrace) {
 		t.Fatalf("trace = %#v, want %#v", controller.trace, wantTrace)
 	}
-	if state.catalogReads != 1 {
-		t.Fatalf("terminal event read the catalog %d times, want 1", state.catalogReads)
+	if state.catalogReads != 0 {
+		t.Fatalf("terminal event read the catalog %d times, want 0", state.catalogReads)
 	}
 	if len(state.updates) != 1 {
 		t.Fatalf("checkpoint updates = %#v", state.updates)
@@ -299,7 +299,7 @@ func TestGossipDriverExecuteGossipActionsApplyFailureStopsLaterPhases(t *testing
 	driver := NewGossipDriver(newFakeClock(time.Unix(100, 0)), 1, &memoryGossipStateStore{views: []corestate.View{loadedGossipState(), loadedGossipState()}, trace: &controller.trace, applyErr: applyErr}, gossipConfigCapturingIssues(GossipDriverConfig{PeerID: "local.catofes.", Limits: corestate.DefaultSyncLimits()}, &controller.issues))
 	defer driver.Stop()
 	session := &gossip.SyncSession{PeerID: "peer-a", State: gossip.SyncSessionObjectPulling}
-	result := driver.ExecuteGossipActions(context.Background(), session, driver.readGossipCatalog(), []gossip.SyncAction{
+	result := driver.ExecuteGossipActions(context.Background(), session, []gossip.SyncAction{
 		gossip.ApplySnapshotAction{PeerID: "peer-a", Snapshot: &corestate.ZoneSnapshot{Zone: "node-a.catofes."}},
 		gossip.SendPingAction{PeerID: "peer-a"},
 	}, controller)
@@ -336,15 +336,15 @@ func TestGossipDriverApplySnapshotsOwnsStoreTransactionAndCompletion(t *testing.
 	}
 	driver := NewGossipDriver(clock, 2, state, GossipDriverConfig{PeerID: "local.catofes.", Limits: corestate.DefaultSyncLimits()})
 	defer driver.Stop()
-	result := driver.ExecuteGossipActions(context.Background(), &gossip.SyncSession{PeerID: "peer-a"}, state.ReadCatalog(), []gossip.SyncAction{
+	result := driver.ExecuteGossipActions(context.Background(), &gossip.SyncSession{PeerID: "peer-a"}, []gossip.SyncAction{
 		gossip.ApplySnapshotAction{PeerID: "peer-a", Snapshot: &corestate.ZoneSnapshot{Zone: "local.catofes."}},
 		gossip.ApplySnapshotAction{PeerID: "peer-a", Snapshot: &corestate.ZoneSnapshot{Zone: "remote.catofes."}, RefreshOnRootMismatch: true},
 	}, controller)
 	if !result.NetworkChanged {
 		t.Fatalf("result = %#v", result)
 	}
-	if state.catalogReads != 1 {
-		t.Fatalf("snapshot commit read the catalog %d times, want 1", state.catalogReads)
+	if state.catalogReads != 0 {
+		t.Fatalf("snapshot commit read the catalog %d times, want 0", state.catalogReads)
 	}
 	if len(state.batch) != 1 || state.batch[0].Snapshot.Zone != "remote.catofes." || state.batch[0].Limits.MaxBytes != 8<<20 || !state.batch[0].RefreshOnRootMismatch || !state.appliedAt.Equal(now) {
 		t.Fatalf("batch/time = %#v/%v", state.batch, state.appliedAt)
@@ -379,6 +379,14 @@ func (store *memoryGossipStateStore) ReadCatalog() *corestate.CatalogView {
 		return nil
 	}
 	return &corestate.CatalogView{ManagedZone: v.State.ManagedZone, Digests: corestate.ZoneDigests(v.State.Network)}
+}
+
+func (store *memoryGossipStateStore) ReadManagedZone() (zone.ZonePath, bool) {
+	view := store.ReadView()
+	if view.State == nil || view.State.Network == nil {
+		return "", false
+	}
+	return view.State.ManagedZone, true
 }
 
 func TestGossipDriverCrossedPingCatalogRequests(t *testing.T) {

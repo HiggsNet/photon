@@ -61,7 +61,7 @@ func (p *tcpTransport) serve(maxConnections int, connectionDeadline time.Duratio
 			if p.dial != nil && request.Type == gossip.ObjectPullStream && request.Zone.Valid() {
 				<-slots
 				releaseSlot = false
-				p.accept(ctx, conn, deadline, request.Zone.String())
+				p.accept(ctx, conn, time.Now().Add(tcpConnectBudget), request.Zone.String())
 				return
 			}
 			_ = gossip.WriteObjectPullResponse(conn, p.respond(request, false, p.now()))

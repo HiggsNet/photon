@@ -31,7 +31,7 @@ func TestGossipDriverHandleGossipSessionEventOwnsEngineToActionBridge(t *testing
 	if changed || session.State != gossip.SyncSessionSummarySent {
 		t.Fatalf("changed = %t, state = %s", changed, session.State)
 	}
-	if want := []string{"read", "send:ping"}; !reflect.DeepEqual(controller.trace, want) {
+	if want := []string{"send:ping"}; !reflect.DeepEqual(controller.trace, want) {
 		t.Fatalf("trace = %#v, want %#v", controller.trace, want)
 	}
 }
@@ -586,7 +586,8 @@ func TestGossipTCPCatalogFailureDoesNotPenalizeUDP(t *testing.T) {
 func TestGossipTCPCatalogRetriesOnlyTheCurrentPageOverUDP(t *testing.T) {
 	now := time.Unix(100, 0)
 	peerID := "peer-a"
-	driver := NewGossipDriver(newFakeClock(now), 2, &memoryGossipStateStore{views: []corestate.View{loadedGossipState()}}, GossipDriverConfig{})
+	clock := newFakeClock(now)
+	driver := NewGossipDriver(clock, 2, &memoryGossipStateStore{views: []corestate.View{loadedGossipState()}}, GossipDriverConfig{})
 	defer driver.Stop()
 	_, datagram := bindMemoryGossipTransport(t, driver, peerID)
 	session := driver.Gossip.NewSession(peerID)
@@ -610,6 +611,11 @@ func TestGossipTCPCatalogRetriesOnlyTheCurrentPageOverUDP(t *testing.T) {
 	}
 
 	timeout := GossipEvent{pullRound: round, tcpCatalog: &catalogPullResult{request: page, path: "tcp-long-outbound", err: context.DeadlineExceeded}}
+	if _, err := driver.ApplyGossipTimerAction(gossip.StartTimerAction{
+		PeerID: peerID, Kind: gossip.TimerKindRound, Deadline: now.Add(time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := driver.HandleGossipHostEvent(ctx, timeout, now); err != nil {
 		t.Fatal(err)
 	}
@@ -625,5 +631,9 @@ func TestGossipTCPCatalogRetriesOnlyTheCurrentPageOverUDP(t *testing.T) {
 	}
 	if _, err := driver.HandleGossipHostEvent(ctx, timeout, now); err != nil || datagram.writeCount() != 1 {
 		t.Fatalf("duplicate TCP result retried the page: writes=%d err=%v", datagram.writeCount(), err)
+	}
+	clock.Advance(session.CatalogPageTimeout())
+	if timer := receiveTimer(t, driver.Completions()); timer.ID.Key != gossip.TimerKindCatalogPage || !timer.Deadline.Equal(clock.Now()) {
+		t.Fatalf("UDP retry timer = %+v, want a full page timeout", timer)
 	}
 }

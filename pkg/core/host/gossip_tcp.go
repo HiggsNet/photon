@@ -29,7 +29,10 @@ var (
 	errTCPObjectPullAuthentication = errors.New("gossip TCP authentication failed")
 )
 
-const tcpObjectPullLegacyRetry = 5 * time.Minute
+const (
+	tcpObjectPullLegacyRetry = 5 * time.Minute
+	tcpConnectBudget         = 15 * time.Second
+)
 
 type TCPDial func(context.Context, string) (net.Conn, error)
 
@@ -338,6 +341,7 @@ func (p *tcpTransport) accept(ctx context.Context, conn net.Conn, handshakeDeadl
 	default:
 		return
 	}
+	_ = conn.SetDeadline(handshakeDeadline)
 	if p.authorize(p.local, p.key) != nil {
 		<-p.handshakes
 		_ = gossip.WriteObjectPullResponse(conn, &gossip.ObjectPullResponse{Error: "waiting for local Zone authorization"})
@@ -485,7 +489,7 @@ func (p *tcpTransport) dialPeer(ctx context.Context, peer string, bootstrap bool
 	if len(addresses) == 0 {
 		return nil, fmt.Errorf("%w: no TCP dial address for %s", errTCPObjectPullDisconnected, peer)
 	}
-	ctx, cancel := context.WithTimeout(ctx, gossip.ObjectPullBudget)
+	ctx, cancel := context.WithTimeout(ctx, tcpConnectBudget)
 	defer cancel()
 	return tryTCPAddresses(ctx, p.peers, peer, addresses, p.short.config.Now,
 		func(ctx context.Context, addr string) (*tcpSession, error) {
@@ -495,7 +499,7 @@ func (p *tcpTransport) dialPeer(ctx context.Context, peer string, bootstrap bool
 		})
 }
 
-func (p *tcpTransport) exchangeLong(ctx context.Context, peerID string, request *gossip.ObjectPullRequest, requestBytes int) (response *gossip.ObjectPullResponse, address, transport string, err error) {
+func (p *tcpTransport) exchangeLong(ctx context.Context, peerID string, request *gossip.ObjectPullRequest, requestBytes int, idleBudget time.Duration) (response *gossip.ObjectPullResponse, address, transport string, err error) {
 	if p == nil {
 		return
 	}
@@ -522,7 +526,7 @@ func (p *tcpTransport) exchangeLong(ctx context.Context, peerID string, request 
 		if err = p.short.allowQuota(peerID, int64(requestBytes), time.Now()); err != nil {
 			return
 		}
-		response, err = session.exchange(ctx, request)
+		response, err = session.exchange(ctx, request, idleBudget)
 		if !errors.Is(err, errTCPObjectPullDisconnected) || ctx.Err() != nil {
 			return
 		}

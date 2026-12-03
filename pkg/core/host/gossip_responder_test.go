@@ -1,6 +1,7 @@
 package host
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -9,6 +10,32 @@ import (
 	corestate "github.com/HiggsNet/photon/pkg/core/state"
 	"github.com/HiggsNet/photon/pkg/core/zone"
 )
+
+func TestTCPCatalogResponderReturnsRemainingDirectory(t *testing.T) {
+	var paths []zone.ZonePath
+	for i := range 80 {
+		paths = append(paths, zone.ZonePath(fmt.Sprintf("node-%02d.catofes.", i)))
+	}
+	store := &memoryGossipStateStore{views: []corestate.View{loadedGossipState(paths...)}}
+	driver := NewGossipDriver(nil, 1, store, GossipDriverConfig{PeerID: "local.catofes."})
+	t.Cleanup(driver.Stop)
+	udp, err := driver.buildGossipCatalogPage("", gossip.DefaultDatagramBudget)
+	if err != nil || udp.NextCursor == "" {
+		t.Fatalf("expected a partial UDP page: page=%+v err=%v", udp, err)
+	}
+	for _, cursor := range []string{"", udp.NextCursor} {
+		start := 0
+		if cursor != "" {
+			start = len(udp.Entries)
+		}
+		response := driver.serveObjectPullRequest(&gossip.ObjectPullRequest{Type: gossip.ObjectPullCatalogPage, Cursor: cursor}, true, time.Now())
+		page := response.CatalogPage
+		if !response.OK || page == nil || page.NextCursor != "" || len(page.Entries) != len(paths)-start ||
+			page.Entries[0].Zone != paths[start] || !reflect.DeepEqual(page.CatalogRoot, udp.CatalogRoot) {
+			t.Fatalf("TCP response for cursor %q: %+v", cursor, response)
+		}
+	}
+}
 
 // The legacy builder read a detached full network before answering. Keep that
 // read policy as a test oracle.

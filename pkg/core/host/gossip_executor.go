@@ -2,9 +2,9 @@ package host
 
 import (
 	"context"
+	"time"
 
 	"github.com/HiggsNet/photon/pkg/core/gossip"
-	corestate "github.com/HiggsNet/photon/pkg/core/state"
 )
 
 const (
@@ -47,12 +47,11 @@ type GossipExecutionResult struct {
 func (driver *GossipDriver) ExecuteGossipActions(
 	ctx context.Context,
 	session *gossip.SyncSession,
-	catalog *corestate.CatalogView,
 	actions []gossip.SyncAction,
 	controller GossipSender,
 ) GossipExecutionResult {
 	var result GossipExecutionResult
-	if driver == nil || controller == nil || catalog == nil {
+	if driver == nil || controller == nil || driver.gossipState == nil {
 		return result
 	}
 	if ctx == nil {
@@ -64,7 +63,7 @@ func (driver *GossipDriver) ExecuteGossipActions(
 		peerID = session.PeerID
 	}
 	if len(plan.Snapshots) > 0 {
-		applyResult, err := driver.applyGossipSnapshots(ctx, peerID, plan.Snapshots, catalog.ManagedZone)
+		applyResult, err := driver.applyGossipSnapshots(ctx, peerID, plan.Snapshots)
 		if err != nil {
 			driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseApply, PeerID: peerID, Err: err})
 			for _, snapshot := range plan.Snapshots {
@@ -78,18 +77,21 @@ func (driver *GossipDriver) ExecuteGossipActions(
 		result.Events = applyResult.Events
 	}
 
-	bootstrapCatalog := false
+	var tcpCatalogBudget time.Duration
 	for _, outbound := range plan.Outbound {
-		if outbound.Message.Type == gossip.MessageFetchCatalogPage &&
-			(driver.pulls().bootstrapOnly(outbound.PeerID) || driver.transport.tcpForRead().bootstrapPending()) {
-			bootstrapCatalog = true
-			if err := driver.submitBootstrapCatalog(session, outbound); err != nil {
-				result.Events = append(result.Events, &gossip.CatalogPageTimeoutEvent{PeerID: outbound.PeerID, Err: err})
+		if outbound.Message.Type == gossip.MessageFetchCatalogPage {
+			if driver.pulls().bootstrapOnly(outbound.PeerID) || driver.transport.tcpForRead().bootstrapPending() {
+				if err := driver.submitTCPCatalog(session, outbound, true); err != nil {
+					result.Events = append(result.Events, &gossip.CatalogPageTimeoutEvent{PeerID: outbound.PeerID, Err: err})
+				} else {
+					tcpCatalogBudget = gossip.LongObjectPullBudget + tcpConnectBudget
+				}
+				continue
 			}
-			continue
-		}
-		if driver.submitGossipTCPCatalog(session, outbound, plan.Timers) {
-			continue
+			if driver.transport.tcpForRead().canPullCatalog(outbound.PeerID) && driver.submitTCPCatalog(session, outbound, false) == nil {
+				tcpCatalogBudget = gossip.LongObjectPullBudget
+				continue
+			}
 		}
 		var err error
 		if outbound.Message.Type == gossip.MessageFetchZone {
@@ -108,7 +110,7 @@ func (driver *GossipDriver) ExecuteGossipActions(
 		}
 	}
 	for _, timer := range plan.Timers {
-		if start, ok := timer.(gossip.StartTimerAction); bootstrapCatalog && ok &&
+		if start, ok := timer.(gossip.StartTimerAction); tcpCatalogBudget > 0 && ok &&
 			(start.Kind == gossip.TimerKindCatalogPage || start.Kind == gossip.TimerKindRound) {
 			continue
 		}
@@ -116,12 +118,13 @@ func (driver *GossipDriver) ExecuteGossipActions(
 			driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseTimer, PeerID: syncActionPeerID(timer), Err: err})
 		}
 	}
-	if bootstrapCatalog {
-		// The worker starts its page timeout after TLS is ready. The round
-		// also bounds queueing, dialing and that first exchange together.
+	if tcpCatalogBudget > 0 {
+		// The transfer worker owns the TCP deadline. Keep the round alive
+		// while its completion (or UDP retry) is waiting to be consumed.
+		_, _ = driver.ApplyGossipTimerAction(gossip.CancelTimerAction{PeerID: peerID, Kind: gossip.TimerKindCatalogPage})
 		_, err := driver.ApplyGossipTimerAction(gossip.StartTimerAction{
 			PeerID: peerID, Kind: gossip.TimerKindRound,
-			Deadline: driver.schedulerForRead().clock.Now().Add(3 * gossip.ObjectPullBudget),
+			Deadline: driver.schedulerForRead().clock.Now().Add(tcpCatalogBudget + session.CatalogPageTimeout()),
 		})
 		if err != nil {
 			driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseTimer, PeerID: peerID, Err: err})

@@ -24,6 +24,7 @@ type GossipStateStore interface {
 	ReadDiscoveryRecords(peerID, prefix string) *corestate.DiscoveryView
 	ReadPeerAuthorization(string) *corestate.DiscoveryView
 	IsZoneRevoked(zone.ZonePath, time.Time) bool
+	ReadManagedZone() (zone.ZonePath, bool)
 	ReadCatalog() *corestate.CatalogView
 	PeerCheckpoints([]string) map[string]corestate.PeerCheckpoint
 	ApplyRemoteBatch(context.Context, string, []corestate.RemoteSnapshot, time.Time) (corestate.RemoteBatchResult, error)
@@ -154,11 +155,14 @@ func (driver *GossipDriver) applyGossipSnapshots(
 	ctx context.Context,
 	peerID string,
 	actions []gossip.ApplySnapshotAction,
-	managedZone zone.ZonePath,
 ) (GossipSnapshotApplyResult, error) {
 	defer driver.LogSlowOperation("gossip", "snapshot_apply", time.Now(), driver.PendingEventCount())
 	if driver == nil || driver.gossipState == nil {
 		return GossipSnapshotApplyResult{}, errors.New("gossip state store is not configured")
+	}
+	managedZone, available := driver.gossipState.ReadManagedZone()
+	if !available {
+		return GossipSnapshotApplyResult{}, errors.New("gossip verified state is unavailable")
 	}
 	selected := make([]gossip.ApplySnapshotAction, 0, len(actions))
 	batch := make([]corestate.RemoteSnapshot, 0, len(actions))

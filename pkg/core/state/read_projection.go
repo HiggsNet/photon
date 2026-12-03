@@ -140,6 +140,19 @@ type CatalogView struct {
 	Digests     []ZoneDigest
 }
 
+// ReadManagedZone returns the local Zone when a committed network is available.
+func (store *Store) ReadManagedZone() (zone.ZonePath, bool) {
+	if store == nil {
+		return "", false
+	}
+	store.mu.RLock()
+	defer store.mu.RUnlock()
+	if store.state == nil || store.state.Network == nil {
+		return "", false
+	}
+	return store.state.ManagedZone, true
+}
+
 func (store *Store) ReadCatalog() *CatalogView {
 	if store == nil {
 		return nil

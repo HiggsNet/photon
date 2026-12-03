@@ -163,7 +163,7 @@ func (d *Daemon) Run(ctx context.Context) (err error) {
 	tcpConfig := corehost.TCPConfig{
 		Listener: gossipListener{packet},
 		Dial: func(ctx context.Context, addr string) (net.Conn, error) {
-			return packet.outboundRoutes.dialObjectPull(ctx, net.Dialer{Timeout: corehost.DefaultTCPDialTimeout, KeepAlive: 30 * time.Second}, addr)
+			return packet.outboundRoutes.dialObjectPull(ctx, net.Dialer{KeepAlive: 30 * time.Second}, addr)
 		},
 		Short: corehost.TCPClientConfig{Client: corehost.ShortTCPClient{Dial: func(ctx context.Context, addr string) (net.Conn, error) {
 			return packet.outboundRoutes.dialObjectPull(ctx, net.Dialer{}, addr)

@@ -457,7 +457,7 @@ func TestSyncSessionRTTAwareTimeouts(t *testing.T) {
 	// Simulate a 600ms RTT.
 	_, _ = s.OnEvent(&PongReceivedEvent{PeerID: "peer-a", Pong: &Pong{Summary: corestate.CatalogSummaryFor(nil)}}, now.Add(600*time.Millisecond))
 
-	catalogPage := s.catalogPageTimeout()
+	catalogPage := s.CatalogPageTimeout()
 	expectedMin := time.Duration(kCatalogPageTimeoutMultiplier) * 600 * time.Millisecond
 	if catalogPage < expectedMin {
 		t.Fatalf("catalog page timeout %v should be >= %v", catalogPage, expectedMin)

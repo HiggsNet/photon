@@ -220,7 +220,7 @@ func (driver *GossipDriver) handleGossipHostStep(ctx context.Context, hostEvent 
 				driver.dropRevokedGossipPeer(peerID)
 				return false, nil, nil
 			}
-			if event := driver.finishTCPCatalog(ctx, result, sender); event != nil {
+			if event := driver.finishTCPCatalog(ctx, round.session, result, sender); event != nil {
 				return driver.handleGossipSessionEvent(ctx, event, now, sender)
 			}
 			return false, nil, nil
@@ -413,11 +413,6 @@ func (driver *GossipDriver) handleGossipSessionEvent(ctx context.Context, event 
 		}
 		return false, nil, nil
 	}
-	catalog := driver.readGossipCatalog()
-	var localCatalog corestate.CatalogView
-	if catalog != nil {
-		localCatalog = *catalog
-	}
 	switch typed := event.(type) {
 	case *gossip.SyncTimerEvent:
 		typed.DatagramBudget = driver.Transport().UDP().MaxMessageBytes()
@@ -428,22 +423,28 @@ func (driver *GossipDriver) handleGossipSessionEvent(ctx context.Context, event 
 	case *gossip.CatalogSummaryReceivedEvent:
 		driver.observeCatalogSummary(peerID, typed.Summary, now)
 	case *gossip.CatalogPageReceivedEvent:
-		typed.LocalEntries = localCatalog.Digests
+		var managedZone zone.ZonePath
+		if catalog := driver.readGossipCatalog(); catalog != nil {
+			typed.LocalEntries = catalog.Digests
+			managedZone = catalog.ManagedZone
+		}
 		var peer corestate.PeerCheckpoint
 		if driver.gossipState != nil {
 			peer = driver.gossipState.PeerCheckpoints([]string{peerID})[peerID]
 		}
-		typed.Page = filterGossipCatalogPage(localCatalog.ManagedZone, peer, typed.Page, now)
+		typed.Page = filterGossipCatalogPage(managedZone, peer, typed.Page, now)
 		driver.observeCatalogPage(peerID, typed.Page, now)
 	case *gossip.SnapshotAppliedEvent:
-		typed.LocalEntries = localCatalog.Digests
+		if catalog := driver.readGossipCatalog(); catalog != nil {
+			typed.LocalEntries = catalog.Digests
+		}
 	}
 	oldState := session.State
 	actions, protocolErr := session.OnEvent(event, now)
 	if protocolErr != nil {
 		session.Fail(protocolErr)
 	}
-	execution := driver.ExecuteGossipActions(ctx, session, catalog, actions, sender)
+	execution := driver.ExecuteGossipActions(ctx, session, actions, sender)
 	if execution.NetworkChanged {
 		driver.RelayGossipUpdate(ctx, peerID, now)
 	}

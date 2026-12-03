@@ -53,8 +53,6 @@ func pullGossipZone(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(ctx, gossip.ObjectPullBudget)
-	defer cancel()
 	request := &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: action.Zone}
 	reply, result, err := exchange(ctx, action.PeerID, request)
 	completion.Addr, completion.Transport, completion.Bytes = result.addr, result.path, result.bytes

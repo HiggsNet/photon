@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/HiggsNet/photon/pkg/core/gossip"
 	corestate "github.com/HiggsNet/photon/pkg/core/state"
@@ -42,6 +43,7 @@ type objectPullRound struct {
 	mu            sync.Mutex // serializes admission with round cancellation
 	running       int
 	catalog       *catalogPullRequest // current catalog request, owned by the host event loop
+	tcpIdleBudget time.Duration       // set when the round is created
 	bootstrapOnly bool
 	bootstrap     *tcpSession // guarded by mu
 }
@@ -103,6 +105,7 @@ func (driver *GossipDriver) submitGossipPullJob(session *gossip.SyncSession, job
 	if round == nil {
 		ctx, cancel := context.WithCancel(pulls.ctx)
 		round = &objectPullRound{session: session, ctx: ctx, cancel: cancel,
+			tcpIdleBudget: gossip.ObjectPullBudget + 3*session.EstimatedRTT(),
 			bootstrapOnly: job.catalog != nil && job.catalog.bootstrap}
 		pulls.rounds[peerID] = round
 	}
@@ -193,8 +196,10 @@ func (pulls *objectPullDriver) pullObject(job objectPullJob) GossipEvent {
 	if job.round.bootstrapOnly && bootstrap == nil {
 		completion.Err = errTCPObjectPullDisconnected
 	} else {
-		completion = pullGossipZone(pullCtx, action, func(ctx context.Context, peer string, request *gossip.ObjectPullRequest) (*gossip.ObjectPullResponse, tcpExchangeResult, error) {
-			return pulls.tcp.exchangeTCP(ctx, peer, request, bootstrap)
+		ctx, cancel := context.WithTimeout(pullCtx, gossip.LongObjectPullBudget)
+		defer cancel()
+		completion = pullGossipZone(ctx, action, func(ctx context.Context, peer string, request *gossip.ObjectPullRequest) (*gossip.ObjectPullResponse, tcpExchangeResult, error) {
+			return pulls.tcp.exchangeTCP(ctx, peer, request, bootstrap, job.round.tcpIdleBudget)
 		})
 	}
 	if pullCtx.Err() == nil {

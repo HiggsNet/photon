@@ -355,7 +355,7 @@ Phase 3: Object Pull（对象拉取）
   │                      │
 ```
 
-- 默认使用短连接 TCP，MessagePack 编码
+- 短连接使用 MessagePack 编码
 - 4 字节大端长度前缀 + payload
 - 请求大小上限 1 MiB，响应大小上限 8 MiB
 - 完成后对 snapshot 做完整签名和信任链验证
@@ -367,9 +367,11 @@ Phase 3: Object Pull（对象拉取）
 
 Linux 和 Windows 从现有 Gossip 邻居地址簿找到 TCP 候选，无需额外配置。双方分别维护自己拨出的连接，每个方向最多一条。任一连接都支持双向请求，NAT 后的节点主动拨一条即可。拉对象时先按已认证的 PeerID 使用现有连接，再从已知候选地址尝试短 TCP。
 
-新旧协议共用原 TCP 监听地址。拨号方用现有 object pull 格式发送 `stream-v2` 请求。旧版返回不支持该请求，客户端缓存结果并继续使用短 TCP。新版确认后在同一条 TCP 连接上建立 TLS 1.3，使用 ALPN `photon-gossip-object-pull/2`，并验证双方持有当前 Zone 授权的密钥。请求和响应用 ID 配对。双方支持目录分页时，TLS 优先协商 `photon-gossip-object-pull/2+catalog`，目录请求及响应随 Zone 快照复用长连接。PING/PONG 仍走 UDP，分页大小、游标和根摘要校验沿用现有规则。长连接不可用或对端只支持对象拉取时，目录分页继续用 UDP。UDP 报文及 Zone 快照格式保持兼容。
+新旧协议共用原 TCP 监听地址。拨号方用现有 object pull 格式发送 `stream-v2` 请求。旧版返回不支持该请求，客户端缓存结果并继续使用短 TCP。新版确认后在同一条 TCP 连接上建立 TLS 1.3，使用 ALPN `photon-gossip-object-pull/2`，并验证双方持有当前 Zone 授权的密钥。请求和响应用 ID 配对。双方支持目录拉取时，TLS 优先协商 `photon-gossip-object-pull/2+catalog`，目录请求及响应随 Zone 快照复用长连接。TCP 在一条响应中返回当前游标之后的全部目录条目，超过帧大小上限时返回下一游标。PING/PONG 走 UDP。长连接不可用或对端只支持对象拉取时，客户端用原请求游标改走 UDP，响应按 UDP 报文预算分页。两条路径共用游标与根摘要校验。
 
-auto-join 节点收到配置中 bootstrap 的 UDP `PONG` 后，通过 `photon-gossip-object-pull/2+bootstrap` 建立 TLS 会话。Bootstrap 用已同步的父 Zone 委派校验新节点的公钥，新节点用配置中的根公钥验证 bootstrap 证书携带的委派链。首次目录分页和 Zone 快照走同一条 TLS 连接。建连和分页分开计时，失败时本轮结束并退避。完成委派采纳后，节点开始建立常规双向会话。
+长连接上的目录与 Zone 响应都有 45 秒的请求上限。等待响应时，若连接在 `5s + 3 × RTT` 内没有收到新数据，则请求超时。服务端最多用 45 秒写一条响应。普通目录请求在连接不可用或超时时用原游标改走 UDP，从发送 UDP 请求起重新计算一个完整的分页预算。
+
+auto-join 节点收到配置中 bootstrap 的 UDP `PONG` 后，通过 `photon-gossip-object-pull/2+bootstrap` 建立 TLS 会话。Bootstrap 用已同步的父 Zone 委派校验新节点的公钥，新节点用配置中的根公钥验证 bootstrap 证书携带的委派链。首次目录分页和 Zone 快照走同一条 TLS 连接。建连和 TLS 认证共用至多 15 秒，目录请求在 TLS 就绪后最多再等 45 秒，排队、建连和读取该页合计最多 60 秒。Zone 响应与普通长连接使用相同的进度超时和请求上限。失败时本轮结束并退避。完成委派采纳后，节点开始建立常规双向会话。
 
 首次入网至少需要一个支持该协议、TCP 可达且已经收到新节点委派的 bootstrap。已有授权的节点继续使用兼容传输。常规连接状态仅在内存，`photon debug peer <peer-id>` 可查看连接方向、地址、状态、重试和最近一次拉取使用的传输。入网期间的 TCP 对象拉取显示为 `tcp-long-bootstrap`。
 
@@ -486,7 +488,7 @@ FSM 使用 RTT 感知的超时计算，避免在网络延迟高时过早超时�
 
 ```
 CatalogPageTimeout(peer) = max(250ms, 3 × estimatedRTT(peer))
-RoundTimeout(peer) = max(5s, 5 × estimatedRTT(peer)) + 5s (object pull budget)
+RoundTimeout(peer) = max(5s, 5 × estimatedRTT(peer) + 5s)
 ```
 
 - 首轮 RTT 未知时使用 `InitialRTT`（默认 1s）
@@ -707,7 +709,8 @@ Relay 的 key 约束：
 | Chunk repair rounds / NACK | 3 / 128 indexes | 单 transfer repair 上限 |
 | Chunk peer inflight / send cache | 4 / 1024 条 / 32 MiB | 接收 peer 并发、每 peer 发送缓存 4 条及全局发送缓存上限；发送中的缓存保留，空闲缓存按需淘汰 |
 | round timeout | ≥5s | 整轮超时（RTT 感知）|
-| TCP pull timeout | 5s | object pull 超时 |
+| 长 TCP pull timeout | 45s | 单次请求上限，连续 `5s + 3 × RTT` 没有收包进展则提前超时 |
+| 短 TCP pull timeout | 5s | 单个 Zone 的短连接候选共用的预算 |
 
 ### 10.5 Rejected Cache
 
@@ -782,8 +785,8 @@ Gossip 收包事件以 Store 已提交的状态为准。响应 PING、FETCH_CATA
 
 | Timer 类型 | 用途 | 超时计算 |
 |------------|------|----------|
-| `round` | 整轮超时 | `max(5s, 5 × RTT) + 5s` |
-| `catalog_page` | catalog 分页超时 | `max(250ms, 3 × RTT)` |
+| `round` | 整轮超时 | 摘要阶段为 `max(5s, 5s + 5 × RTT)`，TCP 目录和 Zone 阶段使用各自的拉取预算 |
+| `catalog_page` | UDP catalog 分页超时 | `max(250ms, 3 × RTT)` |
 
 Scheduler 使用 `(namespace, owner, key, generation)` 标识 timer，以一个 deadline heap 和一个 wakeup loop
 完成 replace/cancel/delivery。到期事件先进入 GossipDriver bounded queue，single-writer 消费时再校验 generation；

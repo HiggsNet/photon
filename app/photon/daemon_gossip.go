@@ -56,7 +56,7 @@ func startGossipTCP(ctx context.Context, d *Daemon) error {
 	if err != nil {
 		return err
 	}
-	dialer := net.Dialer{Timeout: corehost.DefaultTCPDialTimeout, KeepAlive: 30 * time.Second}
+	dialer := net.Dialer{KeepAlive: 30 * time.Second}
 	config := corehost.TCPConfig{
 		Listener: listener,
 		Dial: func(ctx context.Context, addr string) (net.Conn, error) {

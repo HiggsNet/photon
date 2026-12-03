@@ -77,7 +77,7 @@ func TestSyncSessionCatalogDriftWithVerifiedSnapshots(t *testing.T) {
 			}
 			refresh := event(&SnapshotAppliedEvent{PeerID: "peer-a", Zone: "catofes.", Err: firstErr})
 			assertActionTypes(t, refresh, []string{"SendFetchCatalogPageAction", "StartTimerAction", "StartTimerAction"})
-			if timer := refresh[1].(StartTimerAction); timer.Kind != TimerKindCatalogPage || !timer.Deadline.Equal(now.Add(s.catalogPageTimeout())) {
+			if timer := refresh[1].(StartTimerAction); timer.Kind != TimerKindCatalogPage || !timer.Deadline.Equal(now.Add(s.CatalogPageTimeout())) {
 				t.Fatalf("refresh timer = %#v", timer)
 			}
 			fetched := snapshots[1]

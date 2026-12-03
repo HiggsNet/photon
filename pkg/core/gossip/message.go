@@ -131,14 +131,7 @@ func validateMessage(message *Message) error {
 			return errors.New("fetch_catalog_page message missing body")
 		}
 	case MessageCatalogPage:
-		if message.CatalogPage == nil || len(message.CatalogPage.CatalogRoot) == 0 {
-			return errors.New("catalog_page message has invalid page")
-		}
-		for _, entry := range message.CatalogPage.Entries {
-			if !entry.Zone.Valid() || len(entry.RootHash) == 0 {
-				return errors.New("catalog_page message has invalid entry")
-			}
-		}
+		return validateCatalogPage(message.CatalogPage)
 	case MessageObjectChunk:
 		if message.ObjectChunk == nil || len(message.ObjectChunk.TransferID) != 16 || !message.ObjectChunk.Zone.Valid() || len(message.ObjectChunk.ObjectHash) == 0 || message.ObjectChunk.Total == 0 || message.ObjectChunk.Index >= message.ObjectChunk.Total || len(message.ObjectChunk.Data) == 0 {
 			return errors.New("object_chunk message has invalid chunk")
@@ -159,6 +152,18 @@ func validateMessage(message *Message) error {
 		}
 	default:
 		return fmt.Errorf("unknown gossip message type: %s", message.Type)
+	}
+	return nil
+}
+
+func validateCatalogPage(page *corestate.CatalogPage) error {
+	if page == nil || len(page.CatalogRoot) == 0 {
+		return errors.New("catalog_page message has invalid page")
+	}
+	for _, entry := range page.Entries {
+		if !entry.Zone.Valid() || len(entry.RootHash) == 0 {
+			return errors.New("catalog_page message has invalid entry")
+		}
 	}
 	return nil
 }
