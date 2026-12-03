@@ -266,7 +266,8 @@ func TestGossipQueueWaitingIODoesNotPauseInputs(t *testing.T) {
 	if err := driver.StartTCP(t.Context(), TCPConfig{ObjectPull: executor, Workers: 1, QueueSize: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := driver.submitGossipObjectPull(driver.Gossip.NewSession("peer-a"), gossip.StartObjectPullAction{PeerID: "peer-a", Zone: "remote.catofes."}); err != nil {
+	job := objectPullJob{action: gossip.StartObjectPullAction{PeerID: "peer-a", Zone: "remote.catofes."}}
+	if err := driver.submitGossipPullJob(driver.Gossip.NewSession("peer-a"), job); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -301,7 +302,8 @@ func TestGossipQueueWorkerWaitsForCompletionCapacityAndCanStop(t *testing.T) {
 			if err := driver.StartTCP(t.Context(), TCPConfig{ObjectPull: memoryObjectPullDriver(pulls), Workers: 1, QueueSize: 1}); err != nil {
 				t.Fatal(err)
 			}
-			if err := driver.submitGossipObjectPull(driver.Gossip.NewSession("peer-a"), gossip.StartObjectPullAction{PeerID: "peer-a", Zone: "remote.catofes."}); err != nil {
+			job := objectPullJob{action: gossip.StartObjectPullAction{PeerID: "peer-a", Zone: "remote.catofes."}}
+			if err := driver.submitGossipPullJob(driver.Gossip.NewSession("peer-a"), job); err != nil {
 				t.Fatal(err)
 			}
 			select {

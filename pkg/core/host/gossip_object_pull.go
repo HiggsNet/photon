@@ -81,23 +81,23 @@ type objectPullJob struct {
 	round   *objectPullRound
 }
 
-// submitGossipObjectPull admits a job owned by a session without blocking the event loop.
-func (driver *GossipDriver) submitGossipObjectPull(session *gossip.SyncSession, action gossip.StartObjectPullAction) error {
-	return driver.submitGossipPullJob(session, action.PeerID, objectPullJob{action: action})
-}
-
-func (driver *GossipDriver) submitGossipPullJob(session *gossip.SyncSession, peerID string, job objectPullJob) error {
+// submitGossipPullJob admits a job owned by a session without blocking the event loop.
+func (driver *GossipDriver) submitGossipPullJob(session *gossip.SyncSession, job objectPullJob) error {
 	driver.mu.RLock()
 	defer driver.mu.RUnlock()
 	if driver.stopped {
 		return ErrGossipDriverStopped
 	}
-	return driver.objectPull.submit(session, peerID, job)
+	return driver.objectPull.submit(session, job)
 }
 
-func (pulls *ObjectPullDriver) submit(session *gossip.SyncSession, peerID string, job objectPullJob) error {
+func (pulls *ObjectPullDriver) submit(session *gossip.SyncSession, job objectPullJob) error {
 	if pulls == nil || pulls.jobs == nil {
 		return ErrObjectPullDriverRequired
+	}
+	peerID := job.action.PeerID
+	if job.catalog != nil {
+		peerID = job.catalog.outbound.PeerID
 	}
 	if session == nil || session.PeerID != peerID {
 		return errGossipSessionNotFound
@@ -134,29 +134,46 @@ func (pulls *ObjectPullDriver) cancelRound(peerID string) {
 	}
 }
 
-func (driver *GossipDriver) gossipObjectPullDraining(peerID string) bool {
-	round := driver.pulls().round(peerID)
+func (pulls *ObjectPullDriver) draining(peerID string) bool {
+	round := pulls.round(peerID)
 	return round != nil && round.ctx.Err() != nil
 }
 
-// completeGossipObjectPull runs on the event loop after the worker releases
-// its TCP slot. Stale results only acknowledge that a job has drained.
-func (driver *GossipDriver) completeGossipObjectPull(round *objectPullRound) bool {
+func (pulls *ObjectPullDriver) bootstrapOnly(peerID string) bool {
+	round := pulls.round(peerID)
+	return round != nil && round.bootstrapOnly
+}
+
+func (pulls *ObjectPullDriver) acceptsUDPCatalog(peerID string) bool {
+	round := pulls.round(peerID)
+	return round == nil || (round.catalog == nil && !round.bootstrapOnly)
+}
+
+// acceptCompletion checks request ownership on the event loop and retires any
+// canceled round whose workers have drained.
+func (pulls *ObjectPullDriver) acceptCompletion(completion GossipEvent, session *gossip.SyncSession) (accepted, drained bool) {
+	round := completion.pullRound
 	peerID := round.session.PeerID
-	if driver.pulls().round(peerID) != round {
-		return false
+	if pulls.round(peerID) != round {
+		return false, false
 	}
 	if round.ctx.Err() != nil {
 		round.mu.Lock()
 		drained := round.running == 0
 		round.mu.Unlock()
 		if drained {
-			delete(driver.pulls().rounds, peerID)
-			driver.startDeferredGossipSession(peerID)
+			delete(pulls.rounds, peerID)
 		}
-		return false
+		return false, drained
 	}
-	return driver.Gossip.Session(peerID) == round.session
+	request := completion.tcpCatalog
+	if round.session != session || (request != nil && request != round.catalog) {
+		return false, false
+	}
+	if request != nil {
+		round.catalog = nil
+	}
+	return true, false
 }
 
 func (pulls *ObjectPullDriver) runWorker() {

@@ -38,7 +38,8 @@ func TestGossipObjectPullWorkersUpdateRuntimeObservability(t *testing.T) {
 	if err := driver.StartTCP(t.Context(), TCPConfig{ObjectPull: executor, Workers: 1, QueueSize: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := driver.submitGossipObjectPull(driver.Gossip.NewSession("peer-a"), gossip.StartObjectPullAction{PeerID: "peer-a", Zone: "a.catofes."}); err != nil {
+	job := objectPullJob{action: gossip.StartObjectPullAction{PeerID: "peer-a", Zone: "a.catofes."}}
+	if err := driver.submitGossipPullJob(driver.Gossip.NewSession("peer-a"), job); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -70,20 +71,22 @@ func TestGossipObjectPullWorkersProvideBoundedBackpressureAndStop(t *testing.T) 
 	if err := driver.StartTCP(t.Context(), TCPConfig{ObjectPull: executor, Workers: 1, QueueSize: 1}); err != nil {
 		t.Fatal(err)
 	}
-	first := gossip.StartObjectPullAction{PeerID: "peer-a", Zone: "a.catofes."}
-	session := driver.Gossip.NewSession(first.PeerID)
-	if err := driver.submitGossipObjectPull(session, first); err != nil {
+	first := objectPullJob{action: gossip.StartObjectPullAction{PeerID: "peer-a", Zone: "a.catofes."}}
+	session := driver.Gossip.NewSession("peer-a")
+	if err := driver.submitGossipPullJob(session, first); err != nil {
 		t.Fatal(err)
 	}
 	<-client.entered
-	if err := driver.submitGossipObjectPull(driver.Gossip.NewSession("peer-b"), gossip.StartObjectPullAction{PeerID: "peer-b", Zone: "b.catofes."}); err != nil {
+	second := objectPullJob{action: gossip.StartObjectPullAction{PeerID: "peer-b", Zone: "b.catofes."}}
+	if err := driver.submitGossipPullJob(driver.Gossip.NewSession("peer-b"), second); err != nil {
 		t.Fatal(err)
 	}
-	if err := driver.submitGossipObjectPull(driver.Gossip.NewSession("peer-c"), gossip.StartObjectPullAction{PeerID: "peer-c", Zone: "c.catofes."}); !errors.Is(err, ErrGossipObjectPullQueueFull) {
+	third := objectPullJob{action: gossip.StartObjectPullAction{PeerID: "peer-c", Zone: "c.catofes."}}
+	if err := driver.submitGossipPullJob(driver.Gossip.NewSession("peer-c"), third); !errors.Is(err, ErrGossipObjectPullQueueFull) {
 		t.Fatalf("third submit error = %v, want %v", err, ErrGossipObjectPullQueueFull)
 	}
 	driver.Stop()
-	if err := driver.submitGossipObjectPull(session, first); !errors.Is(err, ErrGossipDriverStopped) {
+	if err := driver.submitGossipPullJob(session, first); !errors.Is(err, ErrGossipDriverStopped) {
 		t.Fatalf("submit after stop = %v, want %v", err, ErrGossipDriverStopped)
 	}
 }
@@ -107,7 +110,8 @@ func TestGossipObjectPullWorkerPreservesReachabilityClassification(t *testing.T)
 			if err := driver.StartTCP(t.Context(), TCPConfig{ObjectPull: executor, Workers: 1, QueueSize: 1}); err != nil {
 				t.Fatal(err)
 			}
-			if err := driver.submitGossipObjectPull(driver.Gossip.NewSession("peer"), gossip.StartObjectPullAction{PeerID: "peer", Zone: "node.catofes."}); err != nil {
+			job := objectPullJob{action: gossip.StartObjectPullAction{PeerID: "peer", Zone: "node.catofes."}}
+			if err := driver.submitGossipPullJob(driver.Gossip.NewSession("peer"), job); err != nil {
 				t.Fatal(err)
 			}
 			select {

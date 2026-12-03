@@ -80,7 +80,8 @@ func (driver *GossipDriver) ExecuteGossipActions(
 
 	bootstrapCatalog := false
 	for _, outbound := range plan.Outbound {
-		if outbound.Message.Type == gossip.MessageFetchCatalogPage && driver.bootstrapCatalogRound(outbound.PeerID) {
+		if outbound.Message.Type == gossip.MessageFetchCatalogPage &&
+			(driver.pulls().bootstrapOnly(outbound.PeerID) || driver.transport.tcpForRead().bootstrapPending()) {
 			bootstrapCatalog = true
 			if err := driver.submitBootstrapCatalog(session, outbound); err != nil {
 				result.Events = append(result.Events, &gossip.CatalogPageTimeoutEvent{PeerID: outbound.PeerID, Err: err})
@@ -101,7 +102,7 @@ func (driver *GossipDriver) ExecuteGossipActions(
 		}
 	}
 	for _, pull := range plan.ObjectPulls {
-		if err := driver.submitGossipObjectPull(session, pull); err != nil {
+		if err := driver.submitGossipPullJob(session, objectPullJob{action: pull}); err != nil {
 			driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseObjectPull, PeerID: pull.PeerID, Err: err})
 			result.Events = append(result.Events, &gossip.ObjectPullResultEvent{PeerID: pull.PeerID, Zone: pull.Zone, Err: err})
 		}

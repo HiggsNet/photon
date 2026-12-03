@@ -180,9 +180,6 @@ func (driver *GossipDriver) GossipSessionEventFor(event Event) (gossip.SyncEvent
 			}
 			return &gossip.ChunkRepairTimeoutEvent{PeerID: typed.ID.Owner, TransferID: transferID}, true
 		}
-		if typed.ID.Namespace != GossipTimerNamespace {
-			return nil, false
-		}
 		switch typed.ID.Key {
 		case gossip.TimerKindRound:
 			return &gossip.RoundTimeoutEvent{PeerID: typed.ID.Owner}, true

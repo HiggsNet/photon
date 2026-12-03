@@ -16,19 +16,12 @@ type catalogPullRequest struct {
 	bootstrap bool
 }
 
-func (driver *GossipDriver) bootstrapCatalogRound(peerID string) bool {
-	if round := driver.pulls().round(peerID); round != nil && round.bootstrapOnly {
-		return true
-	}
-	return driver.transport.tcpForRead().bootstrapPending()
-}
-
 func (driver *GossipDriver) submitBootstrapCatalog(session *gossip.SyncSession, outbound gossip.OutboundMessage) error {
 	if !driver.isGossipBootstrapPeer(outbound.PeerID) {
 		return fmt.Errorf("auto-join peer %s is not a configured bootstrap", outbound.PeerID)
 	}
 	request := &catalogPullRequest{outbound: outbound, bootstrap: true}
-	return driver.submitGossipPullJob(session, outbound.PeerID, objectPullJob{catalog: request})
+	return driver.submitGossipPullJob(session, objectPullJob{catalog: request})
 }
 
 // Queue catalog I/O on the same bounded workers as Zone pulls. Reserve part
@@ -47,7 +40,7 @@ func (driver *GossipDriver) submitGossipTCPCatalog(session *gossip.SyncSession, 
 			return false
 		}
 		request := &catalogPullRequest{outbound: outbound, deadline: time.Now().Add(remaining / 2)}
-		return driver.submitGossipPullJob(session, outbound.PeerID, objectPullJob{catalog: request}) == nil
+		return driver.submitGossipPullJob(session, objectPullJob{catalog: request}) == nil
 	}
 	return false
 }

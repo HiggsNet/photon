@@ -42,10 +42,7 @@ func (driver *GossipDriver) handleGossipMessage(ctx context.Context, message *go
 		}
 		return nil, err
 	case gossip.MessageCatalogPage:
-		if round := driver.pulls().round(peerID); round != nil && (round.catalog != nil || round.bootstrapOnly) {
-			return nil, nil
-		}
-		if message.CatalogPage != nil && driver.Gossip.Session(peerID) != nil {
+		if message.CatalogPage != nil && driver.pulls().acceptsUDPCatalog(peerID) && driver.Gossip.Session(peerID) != nil {
 			return []gossip.SyncEvent{&gossip.CatalogPageReceivedEvent{PeerID: peerID, Page: message.CatalogPage}}, nil
 		}
 	case gossip.MessageObjectChunk:
@@ -103,7 +100,7 @@ func (driver *GossipDriver) respondGossipPing(ctx context.Context, message *goss
 			driver.logGossip(slog.LevelDebug, "ping_summary_shortcut", peerID, "session", nil, map[string]any{"reason": "catalog_root_match"})
 			return nil, nil
 		}
-		if driver.gossipObjectPullDraining(peerID) {
+		if driver.pulls().draining(peerID) {
 			driver.Gossip.DeferHint(peerID)
 			driver.observeSyncHint(peerID, "ping_summary", "pulls_draining", false, now)
 			return nil, nil

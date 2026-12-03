@@ -77,7 +77,7 @@ func (driver *GossipDriver) SyncGossipPeers(ctx context.Context, now time.Time, 
 		if driver.Gossip.HasActiveSession(peerID) {
 			continue
 		}
-		if driver.gossipObjectPullDraining(peerID) {
+		if driver.pulls().draining(peerID) {
 			driver.Gossip.DeferHint(peerID)
 			continue
 		}
@@ -108,7 +108,7 @@ func (driver *GossipDriver) StartGossipSession(peerID, reason string) error {
 		driver.logGossip(slog.LevelDebug, "sync_hint_suppressed", peerID, "session", nil, map[string]any{"reason": "session_active"})
 		return nil
 	}
-	if driver.gossipObjectPullDraining(peerID) {
+	if driver.pulls().draining(peerID) {
 		driver.Gossip.DeferHint(peerID)
 		driver.observeSyncHint(peerID, reason, "pulls_draining", false, now)
 		return nil
@@ -152,22 +152,19 @@ func (driver *GossipDriver) HandleGossipHostEvent(ctx context.Context, hostEvent
 	}
 	defer driver.wakeGossipInternal()
 	var errs []error
-	steps := 0
-	if _, continuation := hostEvent.(gossipContinue); !continuation {
+	_, continuation := hostEvent.(gossipContinue)
+	for step := range maxGossipEventBatch {
+		if continuation || step > 0 {
+			if driver.internalPending.Load() == 0 || ctx.Err() != nil {
+				break
+			}
+			event := driver.takeGossipInternal()
+			if event == nil {
+				break
+			}
+			hostEvent = GossipEvent{Value: event}
+		}
 		stepChanged, events, err := driver.handleGossipHostStep(ctx, hostEvent, now, transport)
-		changed = stepChanged
-		driver.appendGossipInternal(events)
-		if err != nil {
-			errs = append(errs, err)
-		}
-		steps++
-	}
-	for ; steps < maxGossipEventBatch && driver.internalPending.Load() > 0 && ctx.Err() == nil; steps++ {
-		event := driver.takeGossipInternal()
-		if event == nil {
-			break
-		}
-		stepChanged, events, err := driver.handleGossipHostStep(ctx, GossipEvent{Value: event}, now, transport)
 		changed = changed || stepChanged
 		driver.appendGossipInternal(events)
 		if err != nil {
@@ -187,6 +184,7 @@ func (driver *GossipDriver) handleGossipHostStep(ctx context.Context, hostEvent 
 		}
 		return false, nil, nil
 	}
+	sender := gossipDriverSender{transport: transport}
 	if received, ok := hostEvent.(GossipPacketReceived); ok {
 		if received.Packet == nil || received.Packet.Message == nil {
 			return false, nil, nil
@@ -196,7 +194,7 @@ func (driver *GossipDriver) handleGossipHostStep(ctx context.Context, hostEvent 
 			return false, nil, nil
 		}
 		driver.acceptGossipInboundPath(ctx, received.Packet, now, transport)
-		sender := gossipDriverSender{transport: transport, replyAddr: received.Packet.Addr}
+		sender.replyAddr = received.Packet.Addr
 		events, err := driver.handleGossipMessage(ctx, received.Packet.Message, sender, transport.MaxMessageBytes())
 		if err != nil {
 			driver.logGossipPacketFailure(received.Packet, err)
@@ -204,27 +202,24 @@ func (driver *GossipDriver) handleGossipHostStep(ctx context.Context, hostEvent 
 		return false, events, nil
 	}
 	if completion, ok := hostEvent.(GossipEvent); ok && completion.pullRound != nil {
-		round := completion.pullRound
-		if !driver.completeGossipObjectPull(round) {
+		peerID := completion.pullRound.session.PeerID
+		accepted, drained := driver.pulls().acceptCompletion(completion, driver.Gossip.Session(peerID))
+		if drained {
+			driver.startDeferredGossipSession(peerID)
+		}
+		if !accepted {
 			return false, nil, nil
 		}
-		if completion.tcpCatalog != nil {
-			if completion.tcpCatalog != round.catalog {
+		if request := completion.tcpCatalog; request != nil && completion.Value == nil {
+			outbound := request.outbound
+			if driver.gossipPeerRevoked(outbound.PeerID, now) {
+				driver.dropRevokedGossipPeer(outbound.PeerID)
 				return false, nil, nil
 			}
-			round.catalog = nil
-			if completion.Value == nil {
-				outbound := completion.tcpCatalog.outbound
-				if driver.gossipPeerRevoked(outbound.PeerID, now) {
-					driver.dropRevokedGossipPeer(outbound.PeerID)
-					return false, nil, nil
-				}
-				sender := gossipDriverSender{transport: transport}
-				if err := sender.SendGossip(ctx, outbound); err != nil {
-					driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseSend, PeerID: outbound.PeerID, Err: err})
-				}
-				return false, nil, nil
+			if err := sender.SendGossip(ctx, outbound); err != nil {
+				driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseSend, PeerID: outbound.PeerID, Err: err})
 			}
+			return false, nil, nil
 		}
 	}
 	event, ok := driver.GossipSessionEventFor(hostEvent)
@@ -235,14 +230,14 @@ func (driver *GossipDriver) handleGossipHostStep(ctx context.Context, hostEvent 
 		driver.dropRevokedGossipPeer(peerID)
 		return false, nil, nil
 	}
-	if tick, ok := event.(*gossip.SyncTimerEvent); ok && transport != nil && transport.HasRememberedPeerAddr(tick.PeerID) {
+	if tick, ok := event.(*gossip.SyncTimerEvent); ok && transport.HasRememberedPeerAddr(tick.PeerID) {
 		input := driver.gossipDiscoveryInput(tick.PeerID, false)
 		input.observedVerifier = &driver.observedPathVerifier
 		if !discoveryPeerVerified(input, tick.PeerID, now) {
 			transport.SetRememberedPeerAddr(tick.PeerID, nil)
 		}
 	}
-	return driver.handleGossipSessionEvent(ctx, event, now, gossipDriverSender{transport: transport})
+	return driver.handleGossipSessionEvent(ctx, event, now, sender)
 }
 
 func (driver *GossipDriver) acceptGossipInboundPath(ctx context.Context, packet *gossip.Packet, now time.Time, transport *gossip.UDPTransport) {
@@ -293,7 +288,7 @@ func (driver *GossipDriver) dropRevokedGossipPeer(peerID string) {
 }
 
 func (driver *GossipDriver) startDeferredGossipSession(peerID string) {
-	if driver.Gossip.HasActiveSession(peerID) || driver.gossipObjectPullDraining(peerID) || !driver.Gossip.TakePendingHint(peerID) {
+	if driver.Gossip.HasActiveSession(peerID) || driver.pulls().draining(peerID) || !driver.Gossip.TakePendingHint(peerID) {
 		return
 	}
 	_ = driver.StartGossipSession(peerID, "deferred_sync")
@@ -325,7 +320,7 @@ func (driver *GossipDriver) RelayGossipUpdate(ctx context.Context, sourcePeerID 
 		if driver.Gossip.HasActiveSession(peerID) {
 			continue
 		}
-		if driver.gossipObjectPullDraining(peerID) {
+		if driver.pulls().draining(peerID) {
 			driver.Gossip.DeferHint(peerID)
 			continue
 		}
@@ -412,10 +407,13 @@ func (driver *GossipDriver) handleGossipSessionEvent(ctx context.Context, event 
 		if sendErr != nil {
 			driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseSend, PeerID: peerID, Err: sendErr})
 		}
-
 		return false, nil, nil
 	}
 	catalog := driver.readGossipCatalog()
+	var localCatalog corestate.CatalogView
+	if catalog != nil {
+		localCatalog = *catalog
+	}
 	switch typed := event.(type) {
 	case *gossip.SyncTimerEvent:
 		typed.DatagramBudget = driver.Transport().UDP().MaxMessageBytes()
@@ -426,23 +424,15 @@ func (driver *GossipDriver) handleGossipSessionEvent(ctx context.Context, event 
 	case *gossip.CatalogSummaryReceivedEvent:
 		driver.observeCatalogSummary(peerID, typed.Summary, now)
 	case *gossip.CatalogPageReceivedEvent:
-		var managedZone zone.ZonePath
-		typed.LocalEntries = nil
-		if catalog != nil {
-			managedZone = catalog.ManagedZone
-			typed.LocalEntries = catalog.Digests
-		}
+		typed.LocalEntries = localCatalog.Digests
 		var peer corestate.PeerCheckpoint
 		if driver.gossipState != nil {
 			peer = driver.gossipState.PeerCheckpoints([]string{peerID})[peerID]
 		}
-		typed.Page = filterGossipCatalogPage(managedZone, peer, typed.Page, now)
+		typed.Page = filterGossipCatalogPage(localCatalog.ManagedZone, peer, typed.Page, now)
 		driver.observeCatalogPage(peerID, typed.Page, now)
 	case *gossip.SnapshotAppliedEvent:
-		typed.LocalEntries = nil
-		if catalog != nil {
-			typed.LocalEntries = catalog.Digests
-		}
+		typed.LocalEntries = localCatalog.Digests
 	}
 	oldState := session.State
 	actions, protocolErr := session.OnEvent(event, now)
@@ -465,12 +455,11 @@ func (driver *GossipDriver) handleGossipSessionEvent(ctx context.Context, event 
 		})
 	}
 	if session.Done() {
-		round := driver.pulls().round(peerID)
 		switch event.(type) {
 		case *gossip.RoundTimeoutEvent, *gossip.CatalogPageTimeoutEvent:
 			// TCP pull timeouts are not evidence against the UDP address.
 			if transport := driver.Transport().UDP(); transport != nil && session.State == gossip.SyncSessionFailed &&
-				(round == nil || !round.bootstrapOnly) {
+				!driver.pulls().bootstrapOnly(peerID) {
 				switch oldState {
 				case gossip.SyncSessionSummarySent:
 					transport.RecordAddrFailure(peerID, transport.LastPingAddr(peerID))
