@@ -56,6 +56,13 @@ func startObjectPullServer(ctx context.Context, d *Daemon) error {
 	if err != nil {
 		return err
 	}
+	dialer := net.Dialer{Timeout: photonlinux.DefaultGossipObjectPullDialTimeout, KeepAlive: 30 * time.Second}
+	if err := d.gossipDriver.StartPersistentObjectPull(ctx, func(ctx context.Context, addr string) (net.Conn, error) {
+		return dialer.DialContext(ctx, "tcp", addr)
+	}, d.objectPullExecutor); err != nil {
+		_ = listener.Close()
+		return err
+	}
 	if err := d.gossipDriver.StartGossipObjectPullServer(ctx, listener, 0, 0); err != nil {
 		_ = listener.Close()
 		return err

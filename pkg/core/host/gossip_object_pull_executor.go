@@ -62,6 +62,10 @@ func NewGossipObjectPullExecutor(config GossipObjectPullExecutorConfig) *GossipO
 }
 
 func (executor *GossipObjectPullExecutor) PullGossipObject(ctx context.Context, action gossip.StartObjectPullAction) GossipObjectPullCompletion {
+	return executor.pullGossipObject(ctx, action, nil)
+}
+
+func (executor *GossipObjectPullExecutor) pullGossipObject(ctx context.Context, action gossip.StartObjectPullAction, pool *tcpObjectPullPool) GossipObjectPullCompletion {
 	completion := GossipObjectPullCompletion{PeerID: action.PeerID, Zone: action.Zone}
 	if executor == nil || executor.config.Discovery == nil {
 		completion.Err = errors.New("gossip object-pull discovery is required")
@@ -71,8 +75,31 @@ func (executor *GossipObjectPullExecutor) PullGossipObject(ctx context.Context, 
 		completion.Err = ErrGossipObjectPullClientRequired
 		return completion
 	}
-	input := executor.config.Discovery(action.PeerID)
 	now := executor.config.Now()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, gossip.ObjectPullBudget)
+	defer cancel()
+	request := &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: action.Zone}
+	requestBytes, err := gossip.EncodeObjectPullRequest(request)
+	if err != nil {
+		completion.Err = err
+		return completion
+	}
+	if pool != nil {
+		response, addr, transport, err := pool.exchange(ctx, action.PeerID, request, len(requestBytes))
+		if transport != "" {
+			completion.Addr, completion.Transport, completion.Err = addr, transport, err
+			if err == nil {
+				completion.Bytes = encodedObjectPullResponseSize(response)
+				executor.acceptObjectPullResponse(&completion, response, completion.Bytes)
+			}
+			completion.Unreachable = isGossipObjectPullUnreachable(completion.Err) && !errors.Is(completion.Err, errTCPObjectPullAuthentication)
+			return completion
+		}
+	}
+	input := executor.config.Discovery(action.PeerID)
 	if input.Network == nil {
 		completion.Err = fmt.Errorf("no committed state for peer %s", action.PeerID)
 		return completion
@@ -83,19 +110,8 @@ func (executor *GossipObjectPullExecutor) PullGossipObject(ctx context.Context, 
 		completion.Unreachable = true
 		return completion
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	// All candidates share one budget. Reserve time for the remaining ones so
-	// a blackholed first address cannot consume the entire fallback window.
-	ctx, cancel := context.WithTimeout(ctx, gossip.ObjectPullBudget)
-	defer cancel()
-	request := &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: action.Zone}
-	requestBytes, err := gossip.EncodeObjectPullRequest(request)
-	if err != nil {
-		completion.Err = err
-		return completion
-	}
+	completion.Transport = "tcp-short"
+
 	for i, addr := range addresses {
 		if err := ctx.Err(); err != nil {
 			completion.Err = err
@@ -127,28 +143,32 @@ func (executor *GossipObjectPullExecutor) PullGossipObject(ctx context.Context, 
 		// A completed exchange establishes TCP reachability. Semantic and quota
 		// failures do not justify replaying the request at another address.
 		executor.recordAddress(action.PeerID, addr, true)
-		err = executor.allowQuota(action.PeerID, int64(responseBytes), executor.config.Now())
-		if err == nil && (response == nil || !response.OK) {
-			message := "empty response"
-			if response != nil && response.Error != "" {
-				message = response.Error
-			}
-			err = fmt.Errorf("object pull failed: %s", message)
-		}
-		if err == nil && response.Snapshot == nil {
-			err = errors.New("object pull returned empty snapshot")
-		}
-		if err == nil && response.Snapshot.Zone != action.Zone {
-			err = fmt.Errorf("object pull returned zone %s for request %s", response.Snapshot.Zone, action.Zone)
-		}
-		completion.Err = err
-		if err == nil {
-			completion.Snapshot = response.Snapshot
-		}
+		executor.acceptObjectPullResponse(&completion, response, responseBytes)
 		break
 	}
 	completion.Unreachable = isGossipObjectPullUnreachable(completion.Err)
 	return completion
+}
+
+func (executor *GossipObjectPullExecutor) acceptObjectPullResponse(completion *GossipObjectPullCompletion, response *gossip.ObjectPullResponse, responseBytes int) {
+	err := executor.allowQuota(completion.PeerID, int64(responseBytes), executor.config.Now())
+	if err == nil && (response == nil || !response.OK) {
+		message := "empty response"
+		if response != nil && response.Error != "" {
+			message = response.Error
+		}
+		err = fmt.Errorf("object pull failed: %s", message)
+	}
+	if err == nil && response.Snapshot == nil {
+		err = errors.New("object pull returned empty snapshot")
+	}
+	if err == nil && response.Snapshot.Zone != completion.Zone {
+		err = fmt.Errorf("object pull returned zone %s for request %s", response.Snapshot.Zone, completion.Zone)
+	}
+	completion.Err = err
+	if err == nil {
+		completion.Snapshot = response.Snapshot
+	}
 }
 
 // TCP quality is kept independently of UDP and expires with idle addresses.

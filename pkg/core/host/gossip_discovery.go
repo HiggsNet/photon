@@ -279,7 +279,12 @@ func (driver *GossipDriver) RefreshGossipDiscovery(now time.Time, transport *gos
 		return ErrGossipDriverStopped
 	}
 	input := driver.gossipDiscoveryInput("", true)
-	ApplyGossipDiscoveryPlan(transport, PlanGossipDiscovery(input, now))
+	plan := PlanGossipDiscovery(input, now)
+	ApplyGossipDiscoveryPlan(transport, plan)
+	if pool := driver.persistentObjectPull(); pool != nil {
+		pool.refresh(input.verifiedRevision, plan.Revoked)
+		pool.discoverPeers(input, now)
+	}
 	return nil
 }
 
@@ -310,6 +315,9 @@ func (driver *GossipDriver) publishGossipObservedPath(peerID string, now time.Ti
 	transport.SetObservedPeerPaths(peerID, paths, preferGossipObserved(input.Peers[peerID], transport.PeerAddr(peerID)))
 	if verification.confirmedChanged {
 		transport.SetRememberedPeerAddr(peerID, parseRememberedAddr(input.Peers[peerID].LastSuccessfulEndpoint))
+		if pool := driver.persistentObjectPull(); pool != nil {
+			pool.discover(peerID)
+		}
 	}
 	return nil
 }

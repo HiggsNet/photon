@@ -215,6 +215,7 @@ func (driver *GossipDriver) observeObjectPullResult(result GossipObjectPullCompl
 		stats.LastBytes = result.Bytes
 		stats.LastSourcePeer = result.PeerID
 		stats.LastUnreachable = result.Unreachable
+		stats.LastTransport = result.Transport
 		if result.Err != nil {
 			stats.Failures++
 			stats.LastFailure = &corestate.PeerFailure{Code: "gossip_object_pull_failed", Message: result.Err.Error(), AtUnix: now.Unix()}

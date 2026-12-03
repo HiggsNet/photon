@@ -78,6 +78,7 @@ func (driver *GossipDriver) runGossipObjectPullServer(
 	defer stopClose()
 	defer closeListener()
 
+	pool := driver.persistentObjectPull()
 	slots := make(chan struct{}, maxConnections)
 	for {
 		conn, err := listener.Accept()
@@ -96,14 +97,28 @@ func (driver *GossipDriver) runGossipObjectPullServer(
 		driver.objectPullServerWG.Add(1)
 		go func() {
 			defer driver.objectPullServerWG.Done()
-			defer func() { <-slots }()
+			releaseSlot := true
+			defer func() {
+				if releaseSlot {
+					<-slots
+				}
+			}()
 			defer conn.Close()
 			stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
 			defer stopClose()
-			_ = conn.SetDeadline(time.Now().Add(connectionDeadline))
-			_ = gossip.ServeObjectPull(conn, func(request *gossip.ObjectPullRequest) *gossip.ObjectPullResponse {
-				return driver.GossipObjectPullResponse(request, driver.schedulerForRead().clock.Now())
-			})
+			deadline := time.Now().Add(connectionDeadline)
+			_ = conn.SetDeadline(deadline)
+			request, err := gossip.DecodeObjectPullRequest(conn)
+			if err != nil {
+				return
+			}
+			if pool != nil && request.Type == gossip.ObjectPullStream && request.Zone.Valid() {
+				<-slots
+				releaseSlot = false
+				pool.accept(ctx, conn, deadline, request.Zone.String())
+				return
+			}
+			_ = gossip.WriteObjectPullResponse(conn, driver.GossipObjectPullResponse(request, driver.schedulerForRead().clock.Now()))
 		}()
 	}
 }

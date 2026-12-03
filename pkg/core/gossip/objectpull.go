@@ -14,7 +14,11 @@ import (
 // ObjectPullRequestType defines the kind of object being requested.
 type ObjectPullRequestType string
 
-const ObjectPullZone ObjectPullRequestType = "zone"
+const (
+	ObjectPullZone               ObjectPullRequestType = "zone"
+	ObjectPullStream             ObjectPullRequestType = "stream-v2"
+	ObjectPullUnsupportedRequest                       = "unsupported request type"
+)
 
 // ObjectPullRequest is sent over TCP to request a Zone snapshot.
 type ObjectPullRequest struct {
@@ -42,7 +46,7 @@ func BuildObjectPullResponse(source ObjectPullSource, req *ObjectPullRequest, no
 		return &ObjectPullResponse{Error: "invalid request"}
 	}
 	if req.Type != ObjectPullZone {
-		return &ObjectPullResponse{Error: "unsupported request type"}
+		return &ObjectPullResponse{Error: ObjectPullUnsupportedRequest}
 	}
 	snapshot, revoked, err := source.ReadZoneSnapshot(req.Zone, now)
 	if revoked {
@@ -89,6 +93,10 @@ func ServeObjectPull(stream io.ReadWriter, lookup func(*ObjectPullRequest) *Obje
 	if response == nil {
 		response = &ObjectPullResponse{Error: "not found"}
 	}
+	return WriteObjectPullResponse(stream, response)
+}
+
+func WriteObjectPullResponse(stream io.Writer, response *ObjectPullResponse) error {
 	data, err := EncodeObjectPullResponse(response)
 	if err != nil {
 		return err
@@ -164,8 +172,8 @@ func readLengthPrefixed(r io.Reader, maxSize int) ([]byte, error) {
 	if _, err := io.ReadFull(r, sizeBuf[:]); err != nil {
 		return nil, err
 	}
-	size := int(binary.BigEndian.Uint32(sizeBuf[:]))
-	if size > maxSize {
+	size := binary.BigEndian.Uint32(sizeBuf[:])
+	if size > uint32(maxSize) {
 		return nil, fmt.Errorf("object pull payload size %d exceeds max %d", size, maxSize)
 	}
 	buf := make([]byte, size)

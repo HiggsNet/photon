@@ -84,6 +84,7 @@ type GossipDriver struct {
 	objectPullCancel         context.CancelFunc
 	objectPullJobs           chan gossipObjectPullJob
 	objectPullWG             sync.WaitGroup
+	tcpObjectPull            *tcpObjectPullPool
 	objectPullServerCancel   context.CancelFunc
 	objectPullServerListener net.Listener
 	objectPullServerWG       sync.WaitGroup
@@ -280,6 +281,7 @@ func (driver *GossipDriver) Stop() {
 	driver.internalPending.Store(0)
 	scheduler := driver.scheduler
 	objectPullCancel := driver.objectPullCancel
+	tcpObjectPull := driver.tcpObjectPull
 	objectPullServerCancel := driver.objectPullServerCancel
 	objectPullServerListener := driver.objectPullServerListener
 	datagramCancel := driver.datagramCancel
@@ -289,6 +291,9 @@ func (driver *GossipDriver) Stop() {
 	}
 	if objectPullCancel != nil {
 		objectPullCancel()
+	}
+	if tcpObjectPull != nil {
+		tcpObjectPull.stop()
 	}
 	if objectPullServerCancel != nil {
 		objectPullServerCancel()
@@ -300,6 +305,9 @@ func (driver *GossipDriver) Stop() {
 	driver.datagramWG.Wait()
 	driver.objectPullWG.Wait()
 	driver.objectPullServerWG.Wait()
+	if tcpObjectPull != nil {
+		tcpObjectPull.wg.Wait()
+	}
 	if driver.gossipChunks != nil {
 		driver.gossipChunks.Close()
 	}

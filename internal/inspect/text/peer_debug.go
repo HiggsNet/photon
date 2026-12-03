@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/HiggsNet/photon/internal/gossipview"
+	corehost "github.com/HiggsNet/photon/pkg/core/host"
 	corestate "github.com/HiggsNet/photon/pkg/core/state"
 )
 
@@ -28,6 +29,17 @@ func WritePeerDebug(w io.Writer, peer gossipview.Peer) error {
 	out.Linef("observed_until: %s", gossipview.FormatTime(peer.ObservedUntilUnix))
 	out.Linef("last_attempt: %s", gossipview.FormatTime(peer.LastAttemptUnix))
 	out.Linef("last_relay: %s", gossipview.FormatTime(peer.LastRelayUnix))
+	if peer.TCP != nil {
+		out.Linef("tcp_object_pull: %s", peer.TCP.Protocol)
+		for _, item := range []struct {
+			direction string
+			path      corehost.GossipTCPPath
+		}{{"outbound", peer.TCP.Outbound}, {"inbound", peer.TCP.Inbound}} {
+			out.Linef("tcp %s: %s local=%s remote=%s since=%s next_retry=%s error=%s",
+				item.direction, item.path.State, dash(item.path.Local), dash(item.path.Remote),
+				gossipview.FormatTime(item.path.SinceUnix), gossipview.FormatTime(item.path.NextRetryUnix), dash(item.path.Error))
+		}
+	}
 	for _, endpoint := range peer.Endpoints {
 		out.Linef("endpoint %s source=%s protocol=%s selected=%t", endpoint.Addr, endpoint.Source, endpoint.Protocol, endpoint.Selected)
 	}

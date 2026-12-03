@@ -160,13 +160,18 @@ func (d *Daemon) Run(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	if err := driver.StartGossipObjectPullServer(ctx, gossipListener{packet}, 0, 0); err != nil {
-		return err
-	}
 	executor := corehost.NewGossipObjectPullExecutor(corehost.GossipObjectPullExecutorConfig{
 		Client:    objectPullClient{routes: packet.outboundRoutes},
 		Discovery: driver.GossipPeerDiscoveryInput,
 	})
+	if err := driver.StartPersistentObjectPull(ctx, func(ctx context.Context, addr string) (net.Conn, error) {
+		return packet.outboundRoutes.dialObjectPull(ctx, net.Dialer{Timeout: 1500 * time.Millisecond, KeepAlive: 30 * time.Second}, addr)
+	}, executor); err != nil {
+		return err
+	}
+	if err := driver.StartGossipObjectPullServer(ctx, gossipListener{packet}, 0, 0); err != nil {
+		return err
+	}
 	if err := driver.StartGossipObjectPullWorkers(ctx, executor, 0, 0); err != nil {
 		return err
 	}

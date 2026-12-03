@@ -54,6 +54,7 @@ type PeerDatagramStats struct {
 }
 
 type PeerObjectPullStats struct {
+	LastTransport          string                 `json:"last_transport,omitempty"`
 	Attempts               int64                  `json:"attempts,omitempty"`
 	Successes              int64                  `json:"successes,omitempty"`
 	Failures               int64                  `json:"failures,omitempty"`

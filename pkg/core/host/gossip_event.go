@@ -265,6 +265,7 @@ func (driver *GossipDriver) removeGossipSession(peerID string) {
 }
 
 func (driver *GossipDriver) dropRevokedGossipPeer(peerID string) {
+	driver.persistentObjectPull().revoke(peerID)
 	driver.CancelGossipTimers(peerID)
 	driver.dropGossipPeerChunks(peerID)
 	driver.removeGossipSession(peerID)

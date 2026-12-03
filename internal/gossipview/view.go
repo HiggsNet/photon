@@ -38,6 +38,7 @@ type View struct {
 }
 
 type Peer struct {
+	TCP                   *corehost.GossipTCPPeer                    `json:"tcp_object_pull,omitempty"`
 	PeerID                string                                     `json:"peer_id"`
 	Source                string                                     `json:"source"`
 	Authorization         string                                     `json:"authorization"`
@@ -102,14 +103,14 @@ func Live(common corestate.View, driver *corehost.GossipDriver, now time.Time) V
 	if addr := driver.Transport().LocalAddr(); addr != nil {
 		listen = addr.String()
 	}
-	return build(common, driver.GossipConfig(), listen, driver.Observability.Snapshots(now), driver.Gossip.SessionPeers(), now)
+	return build(common, driver.GossipConfig(), listen, driver.Observability.Snapshots(now), driver.Gossip.SessionPeers(), driver.GossipTCPPeers(), now)
 }
 
 func Build(common corestate.View, config corehost.GossipDriverConfig, listen string, now time.Time) View {
-	return build(common, config, listen, nil, nil, now)
+	return build(common, config, listen, nil, nil, nil, now)
 }
 
-func build(common corestate.View, config corehost.GossipDriverConfig, listen string, diagnostics map[string]observability.PeerDiagnostics, active map[string]bool, now time.Time) View {
+func build(common corestate.View, config corehost.GossipDriverConfig, listen string, diagnostics map[string]observability.PeerDiagnostics, active map[string]bool, tcp map[string]corehost.GossipTCPPeer, now time.Time) View {
 	view := View{PeerID: config.PeerID, ListenAddr: listen, MaxDatagramBytes: config.MaxDatagramBytes,
 		MaxSyncRecords: config.Limits.MaxRecords, WireVersion: gossip.WireVersion, WireCodec: "msgpack", SampledAt: now, Peers: []Peer{}}
 	var network *zone.NetworkState
@@ -129,6 +130,9 @@ func build(common corestate.View, config corehost.GossipDriverConfig, listen str
 		ids[id] = true
 	}
 	for id := range diagnostics {
+		ids[id] = true
+	}
+	for id := range tcp {
 		ids[id] = true
 	}
 	for id := range active {
@@ -162,6 +166,9 @@ func build(common corestate.View, config corehost.GossipDriverConfig, listen str
 		peer := projectPeer(id, checkpoint, diagnostics[id], active[id], network.IsZoneRevoked(zone.ZonePath(id), now), now)
 		if peer.Authorization != "revoked" && network != nil && photoncrypto.VerifyChain(network, zone.ZonePath(id), now) == nil {
 			peer.Authorization = "verified"
+		}
+		if paths, ok := tcp[id]; ok {
+			peer.TCP = &paths
 		}
 		peer.Source = "discovered"
 		addr := config.Discovery.Bootstrap[id]

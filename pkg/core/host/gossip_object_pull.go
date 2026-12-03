@@ -29,6 +29,7 @@ type GossipObjectPullCompletion struct {
 	PeerID      string
 	Zone        zone.ZonePath
 	Addr        string
+	Transport   string
 	Bytes       int
 	Unreachable bool
 	Snapshot    *corestate.ZoneSnapshot
@@ -184,13 +185,13 @@ func (driver *GossipDriver) runGossipObjectPullWorker(ctx context.Context, jobs 
 			action, pullCtx := job.action, job.round.ctx
 			now := driver.schedulerForRead().clock.Now()
 			driver.observeObjectPullAttempt(action.PeerID, action.Zone, now)
-			completion := executor.PullGossipObject(pullCtx, action)
+			completion := executor.pullGossipObject(pullCtx, action, driver.persistentObjectPull())
 			job.round.end()
 			if pullCtx.Err() == nil {
 				driver.observeObjectPullResult(completion, driver.schedulerForRead().clock.Now())
 			}
 			driver.logGossip(slog.LevelDebug, "worker_done", completion.PeerID, GossipPhaseObjectPull, completion.Err, map[string]any{
-				"zone": completion.Zone, "addr": completion.Addr, "bytes": completion.Bytes, "ok": completion.Err == nil,
+				"zone": completion.Zone, "addr": completion.Addr, "transport": completion.Transport, "bytes": completion.Bytes, "ok": completion.Err == nil,
 			})
 			event := GossipEvent{Value: &gossip.ObjectPullResultEvent{
 				PeerID: completion.PeerID, Zone: completion.Zone,
