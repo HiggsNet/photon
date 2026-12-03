@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/HiggsNet/photon/pkg/core/gossip"
+	corehost "github.com/HiggsNet/photon/pkg/core/host"
 )
 
 type resumeLog struct {
@@ -66,7 +67,7 @@ func TestDaemonPowerResumeRebindsUnchangedAddress(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("resume did not rebind")
 	}
-	response, err := (objectPullClient{}).Exchange(t.Context(), address, &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "node-a.catofes."})
+	response, err := (corehost.ShortTCPClient{}).Exchange(t.Context(), address, &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "node-a.catofes."})
 	if err != nil || !response.OK {
 		t.Fatalf("same-address object pull after resume: %v %v", response, err)
 	}

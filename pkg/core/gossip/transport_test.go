@@ -514,7 +514,7 @@ func TestReceiveRecordsAddrSuccess(t *testing.T) {
 	}
 }
 
-func TestLastSendAddr(t *testing.T) {
+func TestLastPingAddr(t *testing.T) {
 	transportA, err := listenTestTransport("127.0.0.1:0", UDPConfig{PeerID: "node-a"})
 	if err != nil {
 		skipRestrictedSocket(t, err)
@@ -533,8 +533,8 @@ func TestLastSendAddr(t *testing.T) {
 	if err := transportA.Send("node-b", &Message{Type: MessagePing, Ping: &Ping{}}); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
-	if got := transportA.LastSendAddr("node-b"); got == nil || got.String() != transportB.LocalAddr().String() {
-		t.Fatalf("LastSendAddr = %v, want %v", got, transportB.LocalAddr())
+	if got := transportA.LastPingAddr("node-b"); got == nil || got.String() != transportB.LocalAddr().String() {
+		t.Fatalf("LastPingAddr = %v, want %v", got, transportB.LocalAddr())
 	}
 }
 
@@ -543,13 +543,14 @@ func TestRemovePeerClearsAddrState(t *testing.T) {
 	transport.AddKnownPeerID("peer-a")
 	transport.ReplaceDiscoveryAddrs(map[string][]*net.UDPAddr{"peer-a": {{IP: net.ParseIP("127.0.0.1"), Port: 1234}}}, nil)
 	transport.RecordAddrSuccess("peer-a", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 1234})
+	transport.ensurePeer("peer-a").lastPingAddr = "127.0.0.1:1234"
 	transport.ensurePeer("peer-a").recent = recentInboundPath{
 		Addr:  &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 4321},
 		Until: time.Now().Add(time.Minute),
 	}
 	transport.RemovePeer("peer-a")
-	if transport.LastSendAddr("peer-a") != nil {
-		t.Fatalf("LastSendAddr after RemovePeer should be nil")
+	if transport.LastPingAddr("peer-a") != nil {
+		t.Fatal("LastPingAddr after RemovePeer should be nil")
 	}
 	if transport.peer("peer-a").recent.Addr != nil {
 		t.Fatalf("recent inbound path after RemovePeer should be nil")

@@ -36,7 +36,7 @@ func TestGossipObjectPullClientExchange(t *testing.T) {
 		}
 		serverDone <- gossip.WriteObjectPullResponse(conn, &gossip.ObjectPullResponse{OK: request.Type == gossip.ObjectPullZone})
 	}()
-	client := GossipObjectPullClient{DialTimeout: time.Second, IOTimeout: time.Second}
+	client := host.ShortTCPClient{}
 	response, err := client.Exchange(t.Context(), listener.Addr().String(), &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "node-a."})
 	if err != nil {
 		t.Fatalf("Exchange: %v", err)
@@ -52,7 +52,7 @@ func TestGossipObjectPullClientExchange(t *testing.T) {
 func TestGossipObjectPullClientHonorsExpiredContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := (GossipObjectPullClient{}).Exchange(ctx, "127.0.0.1:1", &gossip.ObjectPullRequest{
+	_, err := (host.ShortTCPClient{}).Exchange(ctx, "127.0.0.1:1", &gossip.ObjectPullRequest{
 		Type: gossip.ObjectPullZone, Zone: "node-a.",
 	})
 	if !errors.Is(err, context.Canceled) {
@@ -72,7 +72,7 @@ func TestGossipObjectPullClientCancelClosesConnectedSocket(t *testing.T) {
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
-		_, err := (GossipObjectPullClient{}).Exchange(ctx, listener.Addr().String(), &gossip.ObjectPullRequest{
+		_, err := (host.ShortTCPClient{}).Exchange(ctx, listener.Addr().String(), &gossip.ObjectPullRequest{
 			Type: gossip.ObjectPullZone, Zone: "node-a.",
 		})
 		result <- err
@@ -137,7 +137,7 @@ func TestObjectPullDriverFallsBackThroughLinuxClient(t *testing.T) {
 	state.Records[gossip.EndpointRecordKeyUDP] = &zone.Record{Value: value}
 	network.Zones[peer] = state
 	executor := host.NewTCPObjectPullClient(host.TCPClientConfig{
-		Client: GossipObjectPullClient{},
+		Client: host.ShortTCPClient{},
 		Discovery: func(string) host.GossipDiscoveryInput {
 			return host.GossipDiscoveryInput{
 				Network:   network,

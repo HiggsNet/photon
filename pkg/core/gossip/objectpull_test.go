@@ -81,4 +81,34 @@ func TestObjectPullResponseRoundTrip(t *testing.T) {
 	if !got.OK || got.Snapshot == nil || got.Snapshot.Zone != "catofes." {
 		t.Fatalf("round-trip mismatch: %+v", got)
 	}
+	if got.FrameBytes != len(data) || got.QuotaBytes != len(data) {
+		t.Fatalf("short response sizes = frame %d, quota %d, want %d", got.FrameBytes, got.QuotaBytes, len(data))
+	}
+}
+
+func TestObjectPullStreamMeasuresResponseWithoutCountingEnvelopeAgainstQuota(t *testing.T) {
+	const quotaLimit = 8 << 20
+	record := &zone.Record{Value: make([]byte, 1<<16)}
+	response := &ObjectPullResponse{OK: true, Snapshot: &corestate.ZoneSnapshot{
+		Zone: "catofes.", Records: map[string]*zone.Record{"large": record},
+	}}
+	// Both byte strings use the same MessagePack length field width.
+	sample, err := EncodeObjectPullResponse(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Value = make([]byte, quotaLimit-len(sample)+len(record.Value))
+
+	var wire bytes.Buffer
+	if err := WriteObjectPullFrame(&wire, ObjectPullFrame{ID: 42, Response: response}); err != nil {
+		t.Fatal(err)
+	}
+	frameBytes := wire.Len()
+	frame, err := ReadObjectPullFrame(&wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frame.Response == nil || frame.Response.FrameBytes != frameBytes || frame.Response.QuotaBytes != quotaLimit || frameBytes <= quotaLimit {
+		t.Fatalf("long response sizes: frame %d, response %+v", frameBytes, frame.Response)
+	}
 }

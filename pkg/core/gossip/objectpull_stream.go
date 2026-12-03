@@ -37,6 +37,9 @@ func ReadObjectPullFrame(r io.Reader) (ObjectPullFrame, error) {
 	if frame.ID == 0 || (frame.Request == nil) == (frame.Response == nil) {
 		return ObjectPullFrame{}, errors.New("invalid gossip object-pull frame")
 	}
+	if frame.Response != nil {
+		frame.Response.FrameBytes = 4 + len(payload)
+	}
 	return frame, nil
 }
 

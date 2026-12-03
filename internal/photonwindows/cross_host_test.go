@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/HiggsNet/photon/pkg/core/gossip"
+	corehost "github.com/HiggsNet/photon/pkg/core/host"
 )
 
 // TestCrossHostGossip is opt-in: the rig coordinates two independent OS processes
@@ -38,7 +39,7 @@ func TestCrossHostGossip(t *testing.T) {
 		waitForWindowsState(t, 60*time.Second, func() bool { _, err := os.Stat(filepath.Join(dir, name)); return err == nil })
 	}
 	probe := func(address string) bool {
-		r, err := (objectPullClient{}).Exchange(t.Context(), address, &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "node-a.catofes."})
+		r, err := (corehost.ShortTCPClient{}).Exchange(t.Context(), address, &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "node-a.catofes."})
 		return err == nil && r.OK && r.Snapshot != nil
 	}
 	switch role {

@@ -27,7 +27,9 @@ func TestGossipObjectPullWorkersUpdateRuntimeObservability(t *testing.T) {
 	now := time.Unix(100, 0)
 	driver := NewGossipDriver(newFakeClock(now), 4, nil, GossipDriverConfig{})
 	defer driver.Stop()
-	client := &memoryObjectPullClient{response: &gossip.ObjectPullResponse{OK: true, Snapshot: &corestate.ZoneSnapshot{Zone: "a.catofes."}}}
+	client := &memoryObjectPullClient{response: &gossip.ObjectPullResponse{
+		OK: true, Snapshot: &corestate.ZoneSnapshot{Zone: "a.catofes."}, FrameBytes: 100, QuotaBytes: 100,
+	}}
 	short := TCPClientConfig{
 		Client: client,
 		Now:    func() time.Time { return now },
@@ -48,7 +50,7 @@ func TestGossipObjectPullWorkersUpdateRuntimeObservability(t *testing.T) {
 		t.Fatal("object-pull completion was not delivered")
 	}
 	diagnostics, ok := driver.Observability.Snapshot("peer-a", now)
-	if !ok || diagnostics.ObjectPullStats == nil || diagnostics.ObjectPullStats.Attempts != 1 || diagnostics.ObjectPullStats.Successes != 1 || diagnostics.ObjectPullStats.LastBytes == 0 {
+	if !ok || diagnostics.ObjectPullStats == nil || diagnostics.ObjectPullStats.Attempts != 1 || diagnostics.ObjectPullStats.Successes != 1 || diagnostics.ObjectPullStats.LastBytes != 100 {
 		t.Fatalf("object-pull diagnostics = %#v", diagnostics)
 	}
 }

@@ -163,9 +163,11 @@ func (d *Daemon) Run(ctx context.Context) (err error) {
 	tcpConfig := corehost.TCPConfig{
 		Listener: gossipListener{packet},
 		Dial: func(ctx context.Context, addr string) (net.Conn, error) {
-			return packet.outboundRoutes.dialObjectPull(ctx, net.Dialer{Timeout: 1500 * time.Millisecond, KeepAlive: 30 * time.Second}, addr)
+			return packet.outboundRoutes.dialObjectPull(ctx, net.Dialer{Timeout: corehost.DefaultTCPDialTimeout, KeepAlive: 30 * time.Second}, addr)
 		},
-		Short: corehost.TCPClientConfig{Client: objectPullClient{routes: packet.outboundRoutes}},
+		Short: corehost.TCPClientConfig{Client: corehost.ShortTCPClient{Dial: func(ctx context.Context, addr string) (net.Conn, error) {
+			return packet.outboundRoutes.dialObjectPull(ctx, net.Dialer{}, addr)
+		}}},
 	}
 	if err := driver.StartTCP(ctx, tcpConfig); err != nil {
 		return err
@@ -651,22 +653,4 @@ func (d *Daemon) Run(ctx context.Context) (err error) {
 			return err
 		}
 	}
-}
-
-type objectPullClient struct{ routes *outboundRouteResolver }
-
-func (c objectPullClient) Exchange(ctx context.Context, addr string, request *gossip.ObjectPullRequest) (*gossip.ObjectPullResponse, error) {
-	dialCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	conn, err := c.routes.dialObjectPull(dialCtx, net.Dialer{}, addr)
-	cancel()
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
-		return nil, err
-	}
-	return gossip.ExchangeObjectPull(conn, request)
 }

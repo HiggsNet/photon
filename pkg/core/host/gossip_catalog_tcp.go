@@ -113,7 +113,8 @@ func (driver *GossipDriver) finishTCPCatalog(ctx context.Context, result *catalo
 		driver.logGossip(slog.LevelDebug, "tcp_catalog_page", peerID, "catalog_page", nil, map[string]any{"cursor": cursor, "transport": result.path})
 		return &gossip.CatalogPageReceivedEvent{PeerID: peerID, Page: reply.CatalogPage}
 	}
-	if !request.bootstrap && (result.path == "" || errors.Is(err, context.DeadlineExceeded)) {
+	unavailable := err == nil && reply == nil && result.path == ""
+	if !request.bootstrap && (unavailable || errors.Is(err, errTCPObjectPullDisconnected) || errors.Is(err, context.DeadlineExceeded)) {
 		outbound := gossip.OutboundMessage{PeerID: peerID, Message: &gossip.Message{
 			Type: gossip.MessageFetchCatalogPage, FetchCatalogPage: &gossip.FetchCatalogPage{Cursor: cursor},
 		}}
@@ -123,7 +124,11 @@ func (driver *GossipDriver) finishTCPCatalog(ctx context.Context, result *catalo
 		return nil
 	}
 	if err == nil {
-		err = errors.New("invalid catalog page response")
+		if reply != nil && !reply.OK && reply.Error != "" {
+			err = fmt.Errorf("catalog request rejected: %.512s", reply.Error)
+		} else {
+			err = errors.New("invalid catalog page response")
+		}
 		if request.bootstrap {
 			err = fmt.Errorf("auto-join catalog: %w", err)
 		}

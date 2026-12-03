@@ -28,7 +28,7 @@ func (client *memoryObjectPullClient) Exchange(_ context.Context, addr string, r
 func TestObjectPullDriverResolvesValidatesAndObserves(t *testing.T) {
 	now := time.Unix(1000, 0)
 	snapshot := &corestate.ZoneSnapshot{Zone: "node-a."}
-	client := &memoryObjectPullClient{response: &gossip.ObjectPullResponse{OK: true, Snapshot: snapshot}}
+	client := &memoryObjectPullClient{response: &gossip.ObjectPullResponse{OK: true, Snapshot: snapshot, FrameBytes: 100, QuotaBytes: 100}}
 	executor := NewTCPObjectPullClient(TCPClientConfig{
 		Client: client,
 		Now:    func() time.Time { return now },
@@ -49,7 +49,7 @@ func TestObjectPullDriverResolvesValidatesAndObserves(t *testing.T) {
 	if client.addr != "192.0.2.10:33434" || client.request == nil || client.request.Zone != "node-a." {
 		t.Fatalf("client exchange = addr %q request %#v", client.addr, client.request)
 	}
-	if completion.Bytes == 0 || completion.Addr != client.addr || completion.Unreachable {
+	if completion.Bytes != 100 || completion.Addr != client.addr || completion.Unreachable {
 		t.Fatalf("completion diagnostics = %#v", completion)
 	}
 }
@@ -123,5 +123,10 @@ func TestObjectPullDriverQuotaAccountsBytesAndObjects(t *testing.T) {
 	}
 	if err := executor.allowQuota("peer-a", 9, now.Add(2*time.Second)); !errors.Is(err, gossip.ErrQuotaExceeded) {
 		t.Fatalf("allow(over bytes) = %v, want ErrQuotaExceeded", err)
+	}
+	var result tcpExchangeResult
+	response := &gossip.ObjectPullResponse{FrameBytes: 12, QuotaBytes: 8}
+	if err := executor.accountResponse("peer-b", response, &result, now); err != nil || result.bytes != 12 {
+		t.Fatalf("response accounting = %+v, %v", result, err)
 	}
 }

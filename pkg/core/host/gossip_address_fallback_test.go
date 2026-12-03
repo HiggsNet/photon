@@ -67,7 +67,7 @@ func TestGossipUDPTimeoutOverridesRecentSuccess(t *testing.T) {
 	if err := transport.Send("peer-a", &gossip.Message{Type: gossip.MessagePing, Ping: &gossip.Ping{}}); err != nil {
 		t.Fatal(err)
 	}
-	if got := transport.LastSendAddr("peer-a"); got.String() != v4.String() {
+	if got := transport.LastPingAddr("peer-a"); got.String() != v4.String() {
 		t.Fatalf("next request address = %v, want IPv4 after first timeout", got)
 	}
 }

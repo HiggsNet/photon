@@ -1,6 +1,7 @@
 package gossip
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -34,6 +35,27 @@ type ObjectPullResponse struct {
 	Snapshot    *corestate.ZoneSnapshot `msgpack:"s,omitempty"`
 	CatalogPage *corestate.CatalogPage  `msgpack:"c,omitempty"`
 	Error       string                  `msgpack:"e,omitempty"`
+
+	// Received sizes exclude TCP and TLS overhead. Quota counts the response
+	// value and length prefix, excluding the long stream's outer envelope.
+	FrameBytes int `msgpack:"-" json:"-"`
+	QuotaBytes int `msgpack:"-" json:"-"`
+}
+
+func (resp *ObjectPullResponse) DecodeMsgpack(decoder *msgpack.Decoder) error {
+	type wireResponse ObjectPullResponse
+	// The framed codecs decode from a byte slice whose reader tracks the
+	// response value's boundaries, including when it is nested in a frame.
+	reader, ok := decoder.Buffered().(*bytes.Reader)
+	if !ok {
+		return decoder.Decode((*wireResponse)(resp))
+	}
+	before := reader.Len()
+	if err := decoder.Decode((*wireResponse)(resp)); err != nil {
+		return err
+	}
+	resp.QuotaBytes = 4 + before - decoder.Buffered().(*bytes.Reader).Len()
+	return nil
 }
 
 // ObjectPullSource returns detached objects from one committed common store.
@@ -89,14 +111,7 @@ func WriteObjectPullResponse(stream io.Writer, response *ObjectPullResponse) err
 
 // EncodeObjectPullRequest serializes a request with a 4-byte big-endian length prefix.
 func EncodeObjectPullRequest(req *ObjectPullRequest) ([]byte, error) {
-	payload, err := msgpack.Marshal(req)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]byte, 4+len(payload))
-	binary.BigEndian.PutUint32(out, uint32(len(payload)))
-	copy(out[4:], payload)
-	return out, nil
+	return encodeObjectPull(req)
 }
 
 // DecodeObjectPullRequest reads a length-prefixed request from r.
@@ -114,7 +129,11 @@ func DecodeObjectPullRequest(r io.Reader) (*ObjectPullRequest, error) {
 
 // EncodeObjectPullResponse serializes a response with a 4-byte big-endian length prefix.
 func EncodeObjectPullResponse(resp *ObjectPullResponse) ([]byte, error) {
-	payload, err := msgpack.Marshal(resp)
+	return encodeObjectPull(resp)
+}
+
+func encodeObjectPull(value any) ([]byte, error) {
+	payload, err := msgpack.Marshal(value)
 	if err != nil {
 		return nil, err
 	}
@@ -134,6 +153,7 @@ func DecodeObjectPullResponse(r io.Reader) (*ObjectPullResponse, error) {
 	if err := msgpack.Unmarshal(payload, &resp); err != nil {
 		return nil, err
 	}
+	resp.FrameBytes = 4 + len(payload)
 	return &resp, nil
 }
 

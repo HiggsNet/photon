@@ -108,7 +108,7 @@ func startB4AuthorityPeerAt(t *testing.T, ctx context.Context, config *Config, l
 	transport, err := gossip.NewUDPTransport(gossip.UDPConfig{PeerID: string(gateway)}, socket)
 	if err == nil {
 		err = driver.StartTCP(peerCtx, corehost.TCPConfig{
-			Listener: gossipListener{socket}, Short: corehost.TCPClientConfig{Client: objectPullClient{}},
+			Listener: gossipListener{socket}, Short: corehost.TCPClientConfig{Client: corehost.ShortTCPClient{}},
 		})
 	}
 	if err == nil {
@@ -282,7 +282,7 @@ func (p *b4AuthorityPeer) waitSignedRecords(t *testing.T, parent context.Context
 		peerID := p.target.String()
 		endpoints := corehost.ResolveGossipObjectPullAddresses(p.driver.GossipPeerDiscoveryInput(peerID), peerID, time.Now())
 		if len(endpoints) > 0 {
-			response, err := (objectPullClient{}).Exchange(ctx, endpoints[0], &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: path})
+			response, err := (corehost.ShortTCPClient{}).Exchange(ctx, endpoints[0], &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: path})
 			if err == nil && response.OK && response.Snapshot != nil && response.Snapshot.Zone == path {
 				matched := true
 				for _, key := range keys {

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/HiggsNet/photon/internal/inspect"
-	photonlinux "github.com/HiggsNet/photon/internal/photonlinux"
 	"github.com/HiggsNet/photon/pkg/core/gossip"
 	corehost "github.com/HiggsNet/photon/pkg/core/host"
 	"github.com/HiggsNet/photon/pkg/core/share"
@@ -267,7 +266,7 @@ func recoveryPullZones(ctx context.Context, paths []zone.ZonePath, peerID string
 	driverConfig := gossipDriverConfig(config, view.State, newAppLogger(config))
 	deadline := time.Now().Add(timeout)
 	pullClient := corehost.NewTCPObjectPullClient(corehost.TCPClientConfig{
-		Client: photonlinux.GossipObjectPullClient{},
+		Client: corehost.ShortTCPClient{},
 		Discovery: func(peerID string) corehost.GossipDiscoveryInput {
 			return corehost.ReadGossipPeerDiscovery(state.Common, driverConfig, peerID)
 		},

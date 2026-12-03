@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"sync"
 	"time"
 
 	"github.com/HiggsNet/photon/pkg/core/gossip"
@@ -13,9 +12,45 @@ import (
 
 var ErrGossipObjectPullClientRequired = errors.New("gossip object-pull client is required")
 
-// GossipObjectPullClient exchanges short TCP requests using platform socket I/O.
+const DefaultTCPDialTimeout = 1500 * time.Millisecond
+
+// GossipObjectPullClient exchanges short TCP requests and reports received
+// frame and quota sizes on the response.
 type GossipObjectPullClient interface {
 	Exchange(context.Context, string, *gossip.ObjectPullRequest) (*gossip.ObjectPullResponse, error)
+}
+
+// ShortTCPClient exchanges one request per connection. A nil Dial uses the
+// system dialer. Platforms with interface routing can supply their own dialer.
+type ShortTCPClient struct{ Dial TCPDial }
+
+func (client ShortTCPClient) Exchange(ctx context.Context, addr string, request *gossip.ObjectPullRequest) (*gossip.ObjectPullResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dial := client.Dial
+	if dial == nil {
+		dial = func(ctx context.Context, addr string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+		}
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, DefaultTCPDialTimeout)
+	conn, err := dial(dialCtx, addr)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	deadline := time.Now().Add(3 * time.Second)
+	if end, ok := ctx.Deadline(); ok && end.Before(deadline) {
+		deadline = end
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		return nil, err
+	}
+	return gossip.ExchangeObjectPull(conn, request)
 }
 
 type TCPClientConfig struct {
@@ -27,10 +62,9 @@ type TCPClientConfig struct {
 
 // TCPObjectPullClient exchanges short TCP requests without starting workers.
 type TCPObjectPullClient struct {
-	config  TCPClientConfig
-	peers   *peerTable
-	quotaMu sync.Mutex
-	quotas  *gossip.PeerQuotas
+	config TCPClientConfig
+	peers  *peerTable
+	quotas *gossip.PeerQuotas
 }
 
 func NewTCPObjectPullClient(config TCPClientConfig) *TCPObjectPullClient {
@@ -91,8 +125,7 @@ func (tcp *tcpTransport) exchangeTCP(ctx context.Context, peer string, request *
 	if path != "" {
 		result := tcpExchangeResult{addr: addr, path: path}
 		if err == nil {
-			result.bytes = encodedObjectPullResponseSize(reply)
-			err = client.allowQuota(peer, int64(result.bytes), client.config.Now())
+			err = client.accountResponse(peer, reply, &result, client.config.Now())
 		}
 		result.unreachable = isGossipObjectPullUnreachable(err) && !errors.Is(err, errTCPObjectPullAuthentication)
 		return reply, result, err
@@ -111,7 +144,6 @@ func (client *TCPObjectPullClient) exchangeShort(ctx context.Context, peer strin
 		return nil, tcpExchangeResult{unreachable: true}, fmt.Errorf("no TCP address for peer %s", peer)
 	}
 	result := tcpExchangeResult{path: "tcp-short"}
-	var responseBytes int
 	reply, err := tryTCPAddresses(ctx, client.peers, peer, addresses, now, func(attempt context.Context, addr string) (*gossip.ObjectPullResponse, error) {
 		if err := client.allowQuota(peer, int64(requestBytes), now()); err != nil {
 			return nil, err
@@ -121,15 +153,17 @@ func (client *TCPObjectPullClient) exchangeShort(ctx context.Context, peer strin
 		if canceled := ctx.Err(); canceled != nil {
 			return nil, canceled
 		}
-		responseBytes = encodedObjectPullResponseSize(response)
-		result.bytes += responseBytes
+		if err != nil && response != nil {
+			result.bytes += response.FrameBytes
+		}
 		return response, err
 	}, isGossipObjectPullUnreachable)
 	if err != nil {
 		result.unreachable = isGossipObjectPullUnreachable(err)
 		return nil, result, err
 	}
-	return reply, result, client.allowQuota(peer, int64(responseBytes), now())
+	err = client.accountResponse(peer, reply, &result, now())
+	return reply, result, err
 }
 
 // The caller supplies a total deadline and decides which failures warrant
@@ -159,20 +193,16 @@ func tryTCPAddresses[T any](ctx context.Context, peers *peerTable, peer string, 
 }
 
 func (client *TCPObjectPullClient) allowQuota(peerID string, bytes int64, now time.Time) error {
-	client.quotaMu.Lock()
-	defer client.quotaMu.Unlock()
 	return client.quotas.Allow(peerID, bytes, 1, now)
 }
 
-func encodedObjectPullResponseSize(response *gossip.ObjectPullResponse) int {
-	if response == nil {
-		return 0
+func (client *TCPObjectPullClient) accountResponse(peer string, response *gossip.ObjectPullResponse, result *tcpExchangeResult, now time.Time) error {
+	var quotaBytes int
+	if response != nil {
+		result.bytes += response.FrameBytes
+		quotaBytes = response.QuotaBytes
 	}
-	data, err := gossip.EncodeObjectPullResponse(response)
-	if err != nil {
-		return 0
-	}
-	return len(data)
+	return client.allowQuota(peer, int64(quotaBytes), now)
 }
 
 func isGossipObjectPullUnreachable(err error) bool {

@@ -402,7 +402,7 @@ func TestGossipDriverTimeoutAddressHealth(t *testing.T) {
 			if _, err := driver.HandleGossipHostEvent(context.Background(), GossipEvent{Value: &gossip.SyncTimerEvent{PeerID: "peer-a"}}, clock.Now()); err != nil {
 				t.Fatal(err)
 			}
-			addr := transport.LastSendAddr("peer-a")
+			addr := transport.LastPingAddr("peer-a")
 			if addr == nil {
 				t.Fatal("initial ping did not record address")
 			}
@@ -412,7 +412,7 @@ func TestGossipDriverTimeoutAddressHealth(t *testing.T) {
 				t.Fatalf("result = %#v, error = %v", result, err)
 			}
 			want := 0
-			if state == gossip.SyncSessionSummarySent || state == gossip.SyncSessionCatalogDiffing {
+			if state == gossip.SyncSessionSummarySent {
 				want = 1
 			}
 			if got := transport.PeerAddrStates("peer-a")[addr.String()].FailureCount; got != want {
@@ -525,6 +525,61 @@ func TestGossipDriverPeriodicSyncPreservesActiveSessionsWithFullQueue(t *testing
 	}
 	if driver.Gossip.Session("peer-a") != session {
 		t.Fatal("force replaced active session")
+	}
+}
+
+func TestGossipTCPCatalogFailureDoesNotPenalizeUDP(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		tcp  catalogPullResult
+		want string
+	}{
+		{
+			name: "remote rejection",
+			tcp:  catalogPullResult{path: "tcp-long-outbound", response: &gossip.ObjectPullResponse{Error: "quota exceeded"}},
+			want: "catalog request rejected: quota exceeded",
+		},
+		{
+			name: "authentication failure without a path",
+			tcp:  catalogPullResult{err: errTCPObjectPullAuthentication},
+			want: errTCPObjectPullAuthentication.Error(),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const peerID = "peer-a"
+			now := time.Unix(100, 0)
+			store := &memoryGossipStateStore{views: []corestate.View{loadedGossipState()}}
+			driver := NewGossipDriver(newFakeClock(now), 2, store, GossipDriverConfig{})
+			defer driver.Stop()
+			transport, datagram := bindMemoryGossipTransport(t, driver, peerID)
+			if err := transport.Send(peerID, &gossip.Message{Type: gossip.MessagePing, Ping: &gossip.Ping{}}); err != nil {
+				t.Fatal(err)
+			}
+			addr := transport.LastPingAddr(peerID)
+			session := driver.Gossip.NewSession(peerID)
+			session.State = gossip.SyncSessionCatalogDiffing
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			page := &catalogPullRequest{peerID: peerID}
+			test.tcp.request = page
+			round := &objectPullRound{session: session, ctx: ctx, cancel: cancel, catalog: page}
+			driver.objectPull = &objectPullDriver{rounds: map[string]*objectPullRound{peerID: round}}
+
+			event := GossipEvent{pullRound: round, tcpCatalog: &test.tcp}
+			if _, err := driver.HandleGossipHostEvent(ctx, event, now); err != nil {
+				t.Fatal(err)
+			}
+			if datagram.writeCount() != 1 || transport.PeerAddrStates(peerID)[addr.String()].FailureCount != 0 {
+				t.Fatalf("TCP failure affected UDP: writes=%d, addresses=%v", datagram.writeCount(), transport.PeerAddrStates(peerID))
+			}
+			if len(store.updates) != 1 {
+				t.Fatalf("checkpoint updates = %v", store.updates)
+			}
+			patch := store.updates[0][peerID]
+			if failure := patch.LastFailure.Value; failure == nil || failure.Message != test.want || patch.BackoffUntilUnix.Value <= now.Unix() {
+				t.Fatalf("failure checkpoint = %+v, want %q and backoff", patch, test.want)
+			}
+		})
 	}
 }
 

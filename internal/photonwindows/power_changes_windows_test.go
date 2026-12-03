@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/HiggsNet/photon/pkg/core/gossip"
+	corehost "github.com/HiggsNet/photon/pkg/core/host"
 	"golang.org/x/sys/windows"
 )
 
@@ -168,7 +169,7 @@ func TestWindowsPowerResumeCallbackRebindsDaemon(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("native callback did not rebind")
 	}
-	response, err := (objectPullClient{}).Exchange(t.Context(), address, &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "node-a.catofes."})
+	response, err := (corehost.ShortTCPClient{}).Exchange(t.Context(), address, &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "node-a.catofes."})
 	if err != nil || !response.OK {
 		t.Fatalf("same-address object pull: %v %v", response, err)
 	}

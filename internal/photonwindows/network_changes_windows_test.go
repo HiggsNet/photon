@@ -9,6 +9,7 @@ import (
 	"unsafe"
 
 	"github.com/HiggsNet/photon/pkg/core/gossip"
+	corehost "github.com/HiggsNet/photon/pkg/core/host"
 	"golang.org/x/sys/windows"
 )
 
@@ -147,7 +148,7 @@ func TestWindowsNetworkNotificationRebindsRunningDaemon(t *testing.T) {
 	readCtx, stopRead := context.WithTimeout(t.Context(), time.Second)
 	defer stopRead()
 	waitForWindowsState(t, time.Second, func() bool {
-		response, err := (objectPullClient{}).Exchange(readCtx, address, &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "node-a.catofes."})
+		response, err := (corehost.ShortTCPClient{}).Exchange(readCtx, address, &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "node-a.catofes."})
 		return err == nil && response.OK
 	})
 }

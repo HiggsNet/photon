@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/HiggsNet/photon/pkg/core/gossip"
+	corehost "github.com/HiggsNet/photon/pkg/core/host"
 	corestate "github.com/HiggsNet/photon/pkg/core/state"
 	"github.com/HiggsNet/photon/pkg/core/zone"
 	"github.com/HiggsNet/photon/pkg/transport/ipsec"
@@ -39,7 +40,7 @@ func TestDaemonRebindKeepsStateAndObjectPull(t *testing.T) {
 		if err := daemon.Rebind(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		response, err := (objectPullClient{}).Exchange(t.Context(), address, &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "node-a.catofes."})
+		response, err := (corehost.ShortTCPClient{}).Exchange(t.Context(), address, &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "node-a.catofes."})
 		if err != nil || !response.OK {
 			t.Fatalf("object-pull after rebind: %v %v", response, err)
 		}
@@ -156,7 +157,7 @@ func TestDaemonServesControlWhileOldSocketCloses(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("replacement did not complete after unpinning the old socket")
 	}
-	response, err := (objectPullClient{}).Exchange(ctx, original, &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "node-a.catofes."})
+	response, err := (corehost.ShortTCPClient{}).Exchange(ctx, original, &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "node-a.catofes."})
 	if err != nil || !response.OK {
 		t.Fatalf("same endpoint did not resume after replacement: %v %v", response, err)
 	}

@@ -162,8 +162,7 @@ func (p *tcpTransport) exchangeBootstrap(ctx context.Context, session *tcpSessio
 	}
 	reply, err := session.exchange(ctx, request)
 	if err == nil && request.Type != gossip.ObjectPullCatalogPage {
-		result.bytes = encodedObjectPullResponseSize(reply)
-		err = p.short.allowQuota(session.peer, int64(result.bytes), time.Now())
+		err = p.short.accountResponse(session.peer, reply, &result, time.Now())
 	}
 	return reply, result, err
 }

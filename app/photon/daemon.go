@@ -308,7 +308,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		d.logError("object_pull", "server_start_failed", map[string]any{"error": err})
 		// Continue pulling over short TCP when the listener cannot be started.
 		if err := d.gossipDriver.StartTCP(ctx, corehost.TCPConfig{
-			Short: corehost.TCPClientConfig{Client: photonlinux.GossipObjectPullClient{}},
+			Short: corehost.TCPClientConfig{Client: corehost.ShortTCPClient{}},
 		}); err != nil {
 			return err
 		}

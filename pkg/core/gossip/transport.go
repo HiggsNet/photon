@@ -56,13 +56,13 @@ type UDPTransport struct {
 
 // UDPPeer contains the UDP state for a single peer. UDPTransport serializes access.
 type UDPPeer struct {
-	known      bool
-	outbound   []*net.UDPAddr
-	remembered *net.UDPAddr
-	recent     recentInboundPath
-	observed   observedPath
-	addresses  map[string]*addrState
-	sent       peerSentAddresses
+	known        bool
+	outbound     []*net.UDPAddr
+	remembered   *net.UDPAddr
+	recent       recentInboundPath
+	observed     observedPath
+	addresses    map[string]*addrState
+	lastPingAddr string
 }
 
 // UDPPeerTable lets the host store UDP and TCP state under one peer ID.
@@ -120,11 +120,6 @@ func (t *UDPTransport) ensurePeer(id string) *UDPPeer {
 		t.peers.SetUDPPeer(id, peer)
 	}
 	return peer
-}
-
-type peerSentAddresses struct {
-	last string
-	ping string
 }
 
 type addrState struct {
@@ -272,7 +267,7 @@ func (t *UDPTransport) Send(peerID string, message *Message) error {
 	if message != nil && message.Type == MessagePing {
 		t.peerMu.Lock()
 		if peer := t.peer(peerID); peer != &emptyUDPPeer {
-			peer.sent.ping = ""
+			peer.lastPingAddr = ""
 		}
 		t.peerMu.Unlock()
 	}
@@ -355,26 +350,20 @@ func (t *UDPTransport) sendToAddrs(peerID string, message *Message, addrs []*net
 	}
 
 	var lastErr error
-	var sentAddr *net.UDPAddr
 	for _, addr := range addrs {
 		event.Addr = addr.String()
 		t.recordAddrAttempt(peerID, addr.String())
 		_, lastErr = t.datagram.WriteDatagram(data, addr)
-		if lastErr == nil {
-			sentAddr = addr
-			break
+		if lastErr != nil {
+			t.RecordAddrFailure(peerID, addr)
+			t.logEvent(event, lastErr, start)
+			continue
 		}
-		t.RecordAddrFailure(peerID, addr)
-		t.logEvent(event, lastErr, start)
-	}
-	if sentAddr != nil {
-		t.peerMu.Lock()
-		sent := &t.ensurePeer(peerID).sent
-		sent.last = sentAddr.String()
 		if message.Type == MessagePing {
-			sent.ping = sent.last
+			t.peerMu.Lock()
+			t.ensurePeer(peerID).lastPingAddr = event.Addr
+			t.peerMu.Unlock()
 		}
-		t.peerMu.Unlock()
 		t.logEvent(event, nil, start)
 		return nil
 	}
@@ -787,31 +776,11 @@ func (t *UDPTransport) KnownPeerIDs() []string {
 	return out
 }
 
-// LastSendAddr returns the address that was most recently written
-// successfully for the peer. It is used by the upper layer to mark an address
-// as failing when no response is received.
-func (t *UDPTransport) LastSendAddr(peerID string) *net.UDPAddr {
-	if t == nil || peerID == "" {
-		return nil
-	}
-	t.peerMu.RLock()
-	addrStr := t.peer(peerID).sent.last
-	t.peerMu.RUnlock()
-	return sentUDPAddr(addrStr)
-}
-
 // LastPingAddr is the address actually used for the current summary probe.
 func (t *UDPTransport) LastPingAddr(peerID string) *net.UDPAddr {
 	t.peerMu.RLock()
-	addrStr := t.peer(peerID).sent.ping
+	addrStr := t.peer(peerID).lastPingAddr
 	t.peerMu.RUnlock()
-	return sentUDPAddr(addrStr)
-}
-
-func sentUDPAddr(addrStr string) *net.UDPAddr {
-	if addrStr == "" {
-		return nil
-	}
 	addr, err := netip.ParseAddrPort(addrStr)
 	if err != nil {
 		return nil

@@ -56,13 +56,13 @@ func startGossipTCP(ctx context.Context, d *Daemon) error {
 	if err != nil {
 		return err
 	}
-	dialer := net.Dialer{Timeout: photonlinux.DefaultTCPDialTimeout, KeepAlive: 30 * time.Second}
+	dialer := net.Dialer{Timeout: corehost.DefaultTCPDialTimeout, KeepAlive: 30 * time.Second}
 	config := corehost.TCPConfig{
 		Listener: listener,
 		Dial: func(ctx context.Context, addr string) (net.Conn, error) {
 			return dialer.DialContext(ctx, "tcp", addr)
 		},
-		Short: corehost.TCPClientConfig{Client: photonlinux.GossipObjectPullClient{}},
+		Short: corehost.TCPClientConfig{Client: corehost.ShortTCPClient{}},
 	}
 	if err := d.gossipDriver.StartTCP(ctx, config); err != nil {
 		_ = listener.Close()

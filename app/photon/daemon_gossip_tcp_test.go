@@ -385,7 +385,7 @@ func TestPersistentGossipPullDetectsLegacyPeerOverTCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	dialed := make(chan struct{}, 2)
-	if err := a.gossipDriver.StartTCP(ctx, corehost.TCPConfig{Short: corehost.TCPClientConfig{Client: photonlinux.GossipObjectPullClient{}}, Dial: func(ctx context.Context, addr string) (net.Conn, error) {
+	if err := a.gossipDriver.StartTCP(ctx, corehost.TCPConfig{Short: corehost.TCPClientConfig{Client: corehost.ShortTCPClient{}}, Dial: func(ctx context.Context, addr string) (net.Conn, error) {
 		select {
 		case dialed <- struct{}{}:
 		default:

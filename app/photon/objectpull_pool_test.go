@@ -77,7 +77,7 @@ func testShortObjectPullClient(config *appConfig, verified *corestate.VerifiedSt
 	store := corestate.NewStore(verified, nil, nil)
 	discovery := gossipDriverConfig(config, verified, nil)
 	return corehost.NewTCPObjectPullClient(corehost.TCPClientConfig{
-		Client: photonlinux.GossipObjectPullClient{},
+		Client: corehost.ShortTCPClient{},
 		Discovery: func(peerID string) corehost.GossipDiscoveryInput {
 			return corehost.ReadGossipPeerDiscovery(store, discovery, peerID)
 		},

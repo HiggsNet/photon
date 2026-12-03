@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/HiggsNet/photon/pkg/core/gossip"
+	corehost "github.com/HiggsNet/photon/pkg/core/host"
 	corestate "github.com/HiggsNet/photon/pkg/core/state"
 	"github.com/HiggsNet/photon/pkg/core/zone"
 	photoncrypto "github.com/HiggsNet/photon/pkg/crypto"
@@ -165,7 +166,7 @@ func testConsoleRealGossipPersistsAndRestarts(t *testing.T, listen string) {
 	rightConfig.Gateway.BootstrapHints = []BootstrapHint{{Peer: "node-a.catofes.", Address: left}}
 	right, stopRight := startConsole(t, rightConfig)
 	waitForWindowsState(t, 5*time.Second, func() bool {
-		response, err := (objectPullClient{}).Exchange(t.Context(), right, &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "node-a.catofes."})
+		response, err := (corehost.ShortTCPClient{}).Exchange(t.Context(), right, &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "node-a.catofes."})
 		return err == nil && response.OK && response.Snapshot != nil
 	})
 	stopRight()
@@ -185,7 +186,7 @@ func testConsoleRealGossipPersistsAndRestarts(t *testing.T, listen string) {
 	rightConfig.GossipListen = right
 	rightConfig.Gateway.BootstrapHints = nil
 	restarted, stopRestarted := startConsole(t, rightConfig)
-	response, err := (objectPullClient{}).Exchange(t.Context(), restarted, &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "node-a.catofes."})
+	response, err := (corehost.ShortTCPClient{}).Exchange(t.Context(), restarted, &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "node-a.catofes."})
 	if err != nil || !response.OK {
 		t.Fatalf("restored object: %v, %v", response, err)
 	}
@@ -222,7 +223,7 @@ func TestObjectPullCancellationClosesBlockedRead(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := (objectPullClient{}).Exchange(ctx, listener.Addr().String(), &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "node-a.catofes."})
+		_, err := (corehost.ShortTCPClient{}).Exchange(ctx, listener.Addr().String(), &gossip.ObjectPullRequest{Type: gossip.ObjectPullZone, Zone: "node-a.catofes."})
 		done <- err
 	}()
 	conn, err := listener.Accept()
