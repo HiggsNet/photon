@@ -175,7 +175,7 @@ func TestGossipQueueInternalBudgetYieldsAndRetainsAllResults(t *testing.T) {
 		t.Fatalf("input queue/inflight = %d/%d", len(driver.events), inflight())
 	}
 	for _, session := range sessions {
-		if session.State != gossip.SyncSessionFailed || !errors.Is(session.LastError(), ErrGossipObjectPullExecutorRequired) || driver.Gossip.Session(session.PeerID) != nil {
+		if session.State != gossip.SyncSessionFailed || !errors.Is(session.LastError(), ErrObjectPullDriverRequired) || driver.Gossip.Session(session.PeerID) != nil {
 			t.Fatalf("final session %s state = %s", session.PeerID, session.State)
 		}
 	}
@@ -218,7 +218,7 @@ func TestGossipQueueDatagramOverflowDropsAndContinues(t *testing.T) {
 	receiver := newFakeDatagramReceiver()
 	receivedAll := make(chan struct{})
 	finished := errors.New("finished burst")
-	if err := driver.startGossipDatagramReceiver(t.Context(), receiver, func(err error) {
+	if err := driver.startDatagramReceiver(t.Context(), receiver, func(err error) {
 		if errors.Is(err, finished) {
 			close(receivedAll)
 		}
@@ -258,12 +258,12 @@ func TestGossipQueueWaitingIODoesNotPauseInputs(t *testing.T) {
 	defer driver.Stop()
 	_, datagram := bindMemoryGossipTransport(t, driver, "peer-a")
 	client := &blockingObjectPullClient{entered: make(chan struct{}, 1)}
-	executor := NewGossipObjectPullExecutor(GossipObjectPullExecutorConfig{
+	executor := NewObjectPullDriver(TCPClientConfig{
 		Client: client, Discovery: func(string) GossipDiscoveryInput {
 			return GossipDiscoveryInput{Network: zone.NewNetworkState(), Bootstrap: map[string]*net.UDPAddr{"peer-a": {IP: net.ParseIP("127.0.0.1"), Port: 1}}}
 		},
 	})
-	if err := driver.StartGossipObjectPullWorkers(t.Context(), executor, 1, 1); err != nil {
+	if err := driver.StartTCP(t.Context(), TCPConfig{ObjectPull: executor, Workers: 1, QueueSize: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if err := driver.submitGossipObjectPull(driver.Gossip.NewSession("peer-a"), gossip.StartObjectPullAction{PeerID: "peer-a", Zone: "remote.catofes."}); err != nil {
@@ -298,7 +298,7 @@ func TestGossipQueueWorkerWaitsForCompletionCapacityAndCanStop(t *testing.T) {
 				driver.completions <- TimerFired{}
 			}
 			pulls := make(chan gossip.StartObjectPullAction, 1)
-			if err := driver.StartGossipObjectPullWorkers(t.Context(), memoryObjectPullExecutor(pulls), 1, 1); err != nil {
+			if err := driver.StartTCP(t.Context(), TCPConfig{ObjectPull: memoryObjectPullDriver(pulls), Workers: 1, QueueSize: 1}); err != nil {
 				t.Fatal(err)
 			}
 			if err := driver.submitGossipObjectPull(driver.Gossip.NewSession("peer-a"), gossip.StartObjectPullAction{PeerID: "peer-a", Zone: "remote.catofes."}); err != nil {

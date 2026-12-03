@@ -16,7 +16,7 @@ func TestDaemonABPublishesGossipsAndReconcilesIPsecRecords(t *testing.T) {
 	runtimeA, runtimeB := &photonlinux.LinuxState{}, &photonlinux.LinuxState{}
 	group := testIPsecLinkGroup()
 
-	transportA, err := listenTestGossipTransport(configA.ListenAddr, gossip.Config{
+	transportA, err := listenTestGossipTransport(configA.ListenAddr, gossip.UDPConfig{
 		PeerID: configA.PeerID,
 	})
 	if err != nil {
@@ -24,7 +24,7 @@ func TestDaemonABPublishesGossipsAndReconcilesIPsecRecords(t *testing.T) {
 		t.Fatalf("Listen(A): %v", err)
 	}
 	defer transportA.Close()
-	transportB, err := listenTestGossipTransport(configB.ListenAddr, gossip.Config{
+	transportB, err := listenTestGossipTransport(configB.ListenAddr, gossip.UDPConfig{
 		PeerID: configB.PeerID,
 	})
 	if err != nil {
@@ -52,11 +52,11 @@ func TestDaemonABPublishesGossipsAndReconcilesIPsecRecords(t *testing.T) {
 	installTestIPsecDrivers(serviceA, driverA, driverA)
 	installTestIPsecDrivers(serviceB, driverB, driverB)
 
-	if err := startObjectPullServer(t.Context(), serviceA); err != nil {
-		t.Fatalf("startObjectPullServer(A): %v", err)
+	if err := startGossipTCP(t.Context(), serviceA); err != nil {
+		t.Fatalf("startGossipTCP(A): %v", err)
 	}
-	if err := startObjectPullServer(t.Context(), serviceB); err != nil {
-		t.Fatalf("startObjectPullServer(B): %v", err)
+	if err := startGossipTCP(t.Context(), serviceB); err != nil {
+		t.Fatalf("startGossipTCP(B): %v", err)
 	}
 
 	if _, err := serviceA.handleEndpointTimerEvent(t.Context()); err != nil {
@@ -68,13 +68,7 @@ func TestDaemonABPublishesGossipsAndReconcilesIPsecRecords(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := serviceA.gossipDriver.StartGossipObjectPullWorkers(ctx, serviceA.objectPullExecutor, 0, 0); err != nil {
-		t.Fatal(err)
-	}
 	defer serviceA.gossipDriver.Stop()
-	if err := serviceB.gossipDriver.StartGossipObjectPullWorkers(ctx, serviceB.objectPullExecutor, 0, 0); err != nil {
-		t.Fatal(err)
-	}
 	defer serviceB.gossipDriver.Stop()
 
 	if err := serviceB.handleSyncTimerEvent(ctx, true); err != nil {
@@ -84,7 +78,7 @@ func TestDaemonABPublishesGossipsAndReconcilesIPsecRecords(t *testing.T) {
 		t.Fatalf("start sync node-a from node-b: %v", err)
 	}
 	for {
-		if err := pumpEventLoopSync(ctx, []*Daemon{serviceA, serviceB}, []*gossip.Transport{transportA, transportB}); err != nil {
+		if err := pumpEventLoopSync(ctx, []*Daemon{serviceA, serviceB}, []*gossip.UDPTransport{transportA, transportB}); err != nil {
 			t.Fatalf("pump event loop: %v", err)
 		}
 		aActive := false

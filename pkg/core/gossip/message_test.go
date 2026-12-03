@@ -240,7 +240,7 @@ func signedRecord(t *testing.T, priv ed25519.PrivateKey, path zone.ZonePath, key
 
 func TestTransportSendReceiveKnownPeer(t *testing.T) {
 	now := time.Unix(1000, 0)
-	a, err := listenTestTransport("127.0.0.1:0", Config{
+	a, err := listenTestTransport("127.0.0.1:0", UDPConfig{
 		PeerID: "node-a",
 		Clock:  func() time.Time { return now },
 	})
@@ -250,7 +250,7 @@ func TestTransportSendReceiveKnownPeer(t *testing.T) {
 	}
 	defer a.Close()
 
-	b, err := listenTestTransport("127.0.0.1:0", Config{
+	b, err := listenTestTransport("127.0.0.1:0", UDPConfig{
 		PeerID: "node-b",
 		KnownPeers: map[string]*net.UDPAddr{
 			"node-a": a.LocalAddr(),
@@ -281,7 +281,7 @@ func TestTransportSendReceiveKnownPeer(t *testing.T) {
 
 func TestTransportRejectsUnknownPeer(t *testing.T) {
 	now := time.Unix(1000, 0)
-	a, err := listenTestTransport("127.0.0.1:0", Config{
+	a, err := listenTestTransport("127.0.0.1:0", UDPConfig{
 		PeerID: "node-a",
 		Clock:  func() time.Time { return now },
 	})
@@ -291,7 +291,7 @@ func TestTransportRejectsUnknownPeer(t *testing.T) {
 	}
 	defer a.Close()
 
-	b, err := listenTestTransport("127.0.0.1:0", Config{
+	b, err := listenTestTransport("127.0.0.1:0", UDPConfig{
 		PeerID: "node-b",
 		Clock:  func() time.Time { return now },
 	})

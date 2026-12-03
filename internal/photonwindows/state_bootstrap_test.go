@@ -259,7 +259,7 @@ func TestAutoJoinCommonGossipRejectsWrongKeyThenAdoptsWithoutRestart(t *testing.
 	// Engine is synchronous: start both pulls on its one event owner, including
 	// when delayed packets from the first round arrive during the second one.
 	requests := make(chan chan error)
-	if err := right.runtime.StartGossipTransport(right.ctx, right.transport, right.recordError); err != nil {
+	if err := right.runtime.StartUDP(right.ctx, right.transport, right.recordError); err != nil {
 		t.Fatal(err)
 	}
 	go func() {

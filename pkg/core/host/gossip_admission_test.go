@@ -34,7 +34,7 @@ func TestAdmissionDiagnosisWithoutTransportMatchesOffline(t *testing.T) {
 	if !reflect.DeepEqual(got, want) || got.LastBootstrapSyncUnix != 200 || got.Reason != gossip.AdmissionReasonMissingParentZone || got.JoinRequestB64 == "" {
 		t.Fatalf("online = %+v, offline = %+v", got, want)
 	}
-	if driver.Transport() != nil || driver.PendingEventCount() != 0 {
+	if driver.Transport().UDP() != nil || driver.PendingEventCount() != 0 {
 		t.Fatal("diagnosis started transport or queued events")
 	}
 }

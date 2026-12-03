@@ -100,7 +100,7 @@ func Live(common corestate.View, driver *corehost.GossipDriver, now time.Time) V
 		return Build(common, corehost.GossipDriverConfig{}, "", now)
 	}
 	var listen string
-	if addr := driver.Transport().LocalAddr(); addr != nil {
+	if addr := driver.Transport().UDP().LocalAddr(); addr != nil {
 		listen = addr.String()
 	}
 	return build(common, driver.GossipConfig(), listen, driver.Observability.Snapshots(now), driver.Gossip.SessionPeers(), driver.GossipTCPPeers(), now)

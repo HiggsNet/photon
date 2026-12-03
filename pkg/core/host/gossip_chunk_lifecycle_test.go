@@ -53,10 +53,10 @@ func TestGossipRepeatedFetchReusesTransferAndPreservesRepair(t *testing.T) {
 	var transferID []byte
 	for range 20 {
 		sender.chunks = nil
-		if err := driver.respondGossipFetchZone(t.Context(), "receiver", &gossip.FetchZone{Zone: paths[0]}, sender, gossip.DefaultDatagramBudget); err != nil {
+		if _, err := driver.chunks.serveZone(t.Context(), "receiver", &gossip.FetchZone{Zone: paths[0]}, sender, gossip.DefaultDatagramBudget); err != nil {
 			t.Fatal(err)
 		}
-		if len(sender.chunks) != 1 || len(driver.gossipChunkSends) != 0 {
+		if len(sender.chunks) != 1 || len(driver.chunks.sends) != 0 {
 			t.Fatal("small snapshot did not finish its initial send")
 		}
 		if transferID == nil {
@@ -65,7 +65,7 @@ func TestGossipRepeatedFetchReusesTransferAndPreservesRepair(t *testing.T) {
 			t.Fatal("same snapshot allocated another transfer")
 		}
 	}
-	parts := driver.gossipSentChunks.Repair("receiver", &gossip.ObjectChunkNACK{TransferID: transferID, Missing: []uint16{0}}, clock.Now())
+	parts := driver.chunks.sent.Repair("receiver", &gossip.ObjectChunkNACK{TransferID: transferID, Missing: []uint16{0}}, clock.Now())
 	if len(parts) != 1 {
 		t.Fatal("finished send lost its repair cache")
 	}
@@ -75,28 +75,28 @@ func TestGossipDuplicateFetchDoesNotRestartActiveSend(t *testing.T) {
 	driver, clock, paths := chunkLifecycleDriver(t, true)
 	sender := &lifecycleChunkSender{failure: &gossip.QuotaExceededError{ByteBurst: 1200, ObjectBurst: 128, ByteRate: 1200, ObjectRate: 128, RequestedBytes: 1200, RequestedObjects: 1}}
 	request := &gossip.FetchZone{Zone: paths[0]}
-	if err := driver.respondGossipFetchZone(t.Context(), "receiver", request, sender, gossip.DefaultDatagramBudget); err != nil {
+	if _, err := driver.chunks.serveZone(t.Context(), "receiver", request, sender, gossip.DefaultDatagramBudget); err != nil {
 		t.Fatal(err)
 	}
 	id := gossipChunkSendTimerID("receiver", sender.chunks[0].TransferID)
-	job := driver.gossipChunkSends[id]
+	job := driver.chunks.sends[id]
 	if job == nil {
 		t.Fatal("quota pressure did not leave a paced send")
 	}
 	pending, expires := len(job.indexes), job.expires
 	for range 10 {
-		if err := driver.respondGossipFetchZone(t.Context(), "receiver", request, sender, gossip.DefaultDatagramBudget); err != nil {
+		if _, err := driver.chunks.serveZone(t.Context(), "receiver", request, sender, gossip.DefaultDatagramBudget); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(sender.chunks) != 1 || len(driver.gossipChunkSends) != 1 || len(job.indexes) != pending || !job.expires.Equal(expires) {
+	if len(sender.chunks) != 1 || len(driver.chunks.sends) != 1 || len(job.indexes) != pending || !job.expires.Equal(expires) {
 		t.Fatal("duplicate request amplified or prolonged the active send")
 	}
 	clock.Advance(gossip.ChunkTransferTTL)
-	if err := driver.flushGossipChunkSend(t.Context(), id); err != nil {
+	if err := driver.chunks.flushSend(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
-	if len(driver.gossipChunkSends) != 0 || driver.gossipSentChunks.Chunk("receiver", job.transferID, 0, clock.Now()) != nil {
+	if len(driver.chunks.sends) != 0 || driver.chunks.sent.Chunk("receiver", job.transferID, 0, clock.Now()) != nil {
 		t.Fatal("expired active send retained resources")
 	}
 }
@@ -129,7 +129,7 @@ func TestGossipBoundedSessionReceivesFiveSequentialFallbacks(t *testing.T) {
 			work = append(work, on(&gossip.ObjectPullResultEvent{PeerID: "sender", Zone: action.Zone, Unreachable: true, Err: errors.New("TCP unavailable")})...)
 		case gossip.SendChunkFallbackAction:
 			sender := &lifecycleChunkSender{}
-			if err := driver.respondGossipFetchZone(t.Context(), "receiver", &gossip.FetchZone{Zone: action.Zone}, sender, gossip.DefaultDatagramBudget); err != nil {
+			if _, err := driver.chunks.serveZone(t.Context(), "receiver", &gossip.FetchZone{Zone: action.Zone}, sender, gossip.DefaultDatagramBudget); err != nil {
 				t.Fatalf("fallback after %d applies: %v", completed, err)
 			}
 			assembly := gossip.NewChunkAssemblyStore()
@@ -151,8 +151,8 @@ func TestGossipBoundedSessionReceivesFiveSequentialFallbacks(t *testing.T) {
 			work = append(work, on(&gossip.SnapshotAppliedEvent{PeerID: "sender", Zone: action.Snapshot.Zone})...)
 		}
 	}
-	if completed != 5 || session.State != gossip.SyncSessionCompleted || len(driver.gossipChunkSends) != 0 {
-		t.Fatalf("completed=%d state=%s sends=%d", completed, session.State, len(driver.gossipChunkSends))
+	if completed != 5 || session.State != gossip.SyncSessionCompleted || len(driver.chunks.sends) != 0 {
+		t.Fatalf("completed=%d state=%s sends=%d", completed, session.State, len(driver.chunks.sends))
 	}
 }
 
@@ -161,15 +161,15 @@ func TestGossipPermanentChunkSendFailureReleasesCache(t *testing.T) {
 	failure := errors.New("permanent write failure")
 	sender := &lifecycleChunkSender{failure: failure}
 	for _, path := range paths {
-		if err := driver.respondGossipFetchZone(t.Context(), "receiver", &gossip.FetchZone{Zone: path}, sender, gossip.DefaultDatagramBudget); !errors.Is(err, failure) {
+		if _, err := driver.chunks.serveZone(t.Context(), "receiver", &gossip.FetchZone{Zone: path}, sender, gossip.DefaultDatagramBudget); !errors.Is(err, failure) {
 			t.Fatalf("send %s: %v", path, err)
 		}
-		if driver.gossipSentChunks.Chunk("receiver", sender.chunks[len(sender.chunks)-1].TransferID, 0, clock.Now()) != nil {
+		if driver.chunks.sent.Chunk("receiver", sender.chunks[len(sender.chunks)-1].TransferID, 0, clock.Now()) != nil {
 			t.Fatal("permanent failure retained its cache")
 		}
 	}
 	sender.failure = nil
-	if err := driver.respondGossipFetchZone(t.Context(), "receiver", &gossip.FetchZone{Zone: paths[0]}, sender, gossip.DefaultDatagramBudget); err != nil {
+	if _, err := driver.chunks.serveZone(t.Context(), "receiver", &gossip.FetchZone{Zone: paths[0]}, sender, gossip.DefaultDatagramBudget); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -190,7 +190,7 @@ func TestGossipChunkCapacityWarningIsClassifiedThrottledAndHandled(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := driver.buildGossipSnapshotChunks("receiver", snapshot, gossip.DefaultDatagramBudget, clock.Now()); err != nil {
+			if _, err := driver.chunks.buildSnapshotChunks("receiver", snapshot, gossip.DefaultDatagramBudget, clock.Now()); err != nil {
 				t.Fatal(err)
 			}
 		}

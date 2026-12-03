@@ -25,7 +25,7 @@ func TestGossipDriverHandleGossipObjectChunkReturnsCompletion(t *testing.T) {
 	defer driver.Stop()
 	var completed *gossip.ObjectChunkEvent
 	for index, chunk := range chunks {
-		event, err := driver.HandleGossipObjectChunk(&gossip.Message{PeerID: "peer-a", ObjectChunk: chunk}, now)
+		event, err := driver.chunks.handleChunk(&gossip.Message{PeerID: "peer-a", ObjectChunk: chunk}, now)
 		if err != nil {
 			t.Fatal(err)
 		}

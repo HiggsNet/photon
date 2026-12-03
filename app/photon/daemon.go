@@ -57,8 +57,8 @@ type Daemon struct {
 	publishOnAdmission     bool
 	admissionRevision      corestate.VerifiedRevision
 
-	gossipDriver       *corehost.GossipDriver
-	objectPullExecutor *corehost.GossipObjectPullExecutor
+	gossipDriver *corehost.GossipDriver
+	objectPull   *corehost.ObjectPullDriver
 }
 
 type DaemonHooks struct {
@@ -184,7 +184,7 @@ func newDaemon(config *appConfig, state *State, interval time.Duration, clock fu
 	})
 	d.ipsecTakeoverNotBefore = d.now().Add(2 * time.Minute)
 	d.gossipDriver = corehost.NewGossipDriver(corehost.NewClock(d.now), corehost.DefaultEventBuffer, commonState, gossipDriverConfig(config, verified, logger))
-	d.objectPullExecutor = corehost.NewGossipObjectPullExecutor(corehost.GossipObjectPullExecutorConfig{
+	d.objectPull = corehost.NewObjectPullDriver(corehost.TCPClientConfig{
 		Client:    photonlinux.GossipObjectPullClient{},
 		Discovery: d.gossipDriver.GossipPeerDiscoveryInput,
 		Now:       d.now,
@@ -304,18 +304,18 @@ func (d *Daemon) Run(ctx context.Context) error {
 		return err
 	}
 	d.refreshGossipDiscovery()
-	err = d.gossipDriver.StartGossipTransport(ctx, transport, func(err error) {
+	err = d.gossipDriver.StartUDP(ctx, transport, func(err error) {
 		d.logWarn("transport", "receive_failed", map[string]any{"error": err})
 	})
 	if err != nil {
 		return err
 	}
-	err = startObjectPullServer(ctx, d)
-	if err != nil {
+	if err := startGossipTCP(ctx, d); err != nil {
 		d.logError("object_pull", "server_start_failed", map[string]any{"error": err})
-	}
-	if err := d.gossipDriver.StartGossipObjectPullWorkers(ctx, d.objectPullExecutor, 0, 0); err != nil {
-		return err
+		// Continue pulling over short TCP when the listener cannot be started.
+		if err := d.gossipDriver.StartTCP(ctx, corehost.TCPConfig{ObjectPull: d.objectPull}); err != nil {
+			return err
+		}
 	}
 	stopControl, err := d.startControlServer(ctx)
 	if err != nil {

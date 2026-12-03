@@ -82,7 +82,13 @@ func (driver *GossipDriver) ExecuteGossipActions(
 		if driver.submitGossipTCPCatalog(session, outbound, plan.Timers) {
 			continue
 		}
-		if err := controller.SendGossip(ctx, outbound); err != nil {
+		var err error
+		if outbound.Message.Type == gossip.MessageFetchZone {
+			err = driver.chunks.requestZone(ctx, outbound, controller)
+		} else {
+			err = controller.SendGossip(ctx, outbound)
+		}
+		if err != nil {
 			driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseSend, PeerID: outbound.PeerID, Err: err})
 		}
 	}

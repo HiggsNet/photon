@@ -20,8 +20,8 @@ func TestGossipDriverGossipObjectPullServerServesAndOwnsListener(t *testing.T) {
 	network.Zones["node-a."] = zone.NewZoneState("node-a.", &zone.ZoneAuthority{Zone: "node-a.", Epoch: 1, Threshold: 1})
 	driver := NewGossipDriver(NewClock(nil), DefaultEventBuffer, corestate.NewStore(&corestate.VerifiedState{Network: network}, nil, nil), GossipDriverConfig{})
 	defer driver.Stop()
-	if err := driver.StartGossipObjectPullServer(t.Context(), listener, 1, time.Second); err != nil {
-		t.Fatalf("StartGossipObjectPullServer: %v", err)
+	if err := driver.StartTCP(t.Context(), TCPConfig{Listener: listener, MaxConnections: 1, ConnectionDeadline: time.Second}); err != nil {
+		t.Fatalf("StartTCP: %v", err)
 	}
 
 	conn, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
@@ -48,14 +48,14 @@ func TestGossipDriverGossipObjectPullServerServesAndOwnsListener(t *testing.T) {
 func TestGossipDriverGossipObjectPullServerValidatesSingleOwnership(t *testing.T) {
 	driver := NewGossipDriver(NewClock(nil), DefaultEventBuffer, nil, GossipDriverConfig{})
 	defer driver.Stop()
-	if err := driver.StartGossipObjectPullServer(t.Context(), nil, 0, 0); !errors.Is(err, ErrGossipObjectPullListenerRequired) {
+	if err := driver.StartTCP(t.Context(), TCPConfig{Listener: nil}); !errors.Is(err, ErrGossipObjectPullListenerRequired) {
 		t.Fatalf("nil listener error = %v", err)
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Skipf("TCP sockets are unavailable: %v", err)
 	}
-	if err := driver.StartGossipObjectPullServer(t.Context(), listener, 0, 0); err != nil {
+	if err := driver.StartTCP(t.Context(), TCPConfig{Listener: listener}); err != nil {
 		_ = listener.Close()
 		t.Fatalf("first start: %v", err)
 	}
@@ -64,7 +64,7 @@ func TestGossipDriverGossipObjectPullServerValidatesSingleOwnership(t *testing.T
 		t.Skipf("second TCP listener is unavailable: %v", err)
 	}
 	defer second.Close()
-	if err := driver.StartGossipObjectPullServer(t.Context(), second, 0, 0); !errors.Is(err, ErrGossipObjectPullServerStarted) {
+	if err := driver.StartTCP(t.Context(), TCPConfig{Listener: second}); !errors.Is(err, ErrGossipTCPAlreadyStarted) {
 		t.Fatalf("second start error = %v", err)
 	}
 }
@@ -80,7 +80,7 @@ func TestGossipDriverGossipObjectPullServerRejectsConnectionsAboveLimit(t *testi
 	driver := NewGossipDriver(NewClock(nil), DefaultEventBuffer, store, GossipDriverConfig{})
 	defer driver.Stop()
 	defer close(release)
-	if err := driver.StartGossipObjectPullServer(t.Context(), listener, 1, time.Second); err != nil {
+	if err := driver.StartTCP(t.Context(), TCPConfig{Listener: listener, MaxConnections: 1, ConnectionDeadline: time.Second}); err != nil {
 		t.Fatal(err)
 	}
 

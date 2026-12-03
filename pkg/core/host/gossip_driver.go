@@ -4,10 +4,8 @@
 package host
 
 import (
-	"context"
 	"encoding/hex"
 	"errors"
-	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,8 +38,8 @@ type Event interface {
 // GossipEvent carries an externally produced gossip protocol event.
 type GossipEvent struct {
 	Value      gossip.SyncEvent
-	pullRound  *gossipObjectPullRound
-	tcpCatalog *gossipTCPCatalogRequest
+	pullRound  *objectPullRound
+	tcpCatalog *catalogPullRequest
 }
 
 func (GossipEvent) isHostEvent() {}
@@ -66,8 +64,8 @@ type GossipDriver struct {
 	// Only the single event consumer uses this verifier for inbound paths.
 	observedPathVerifier photoncrypto.Verifier
 	// The event loop owns round lifetimes.
-	objectPullRounds map[string]*gossipObjectPullRound
-	revokedPeers     map[zone.ZonePath]bool
+	objectPull   *ObjectPullDriver
+	revokedPeers map[zone.ZonePath]bool
 
 	events          chan Event
 	completions     chan Event
@@ -78,27 +76,13 @@ type GossipDriver struct {
 	datagramDrops   atomic.Uint64
 	nextDropLog     atomic.Int64
 
-	mu                       sync.RWMutex
-	slowOperations           map[[2]string]slowGossipOperation
-	scheduler                *Scheduler
-	objectPullContext        context.Context
-	objectPullCancel         context.CancelFunc
-	objectPullJobs           chan gossipObjectPullJob
-	objectPullWG             sync.WaitGroup
-	tcpObjectPull            *tcpObjectPullPool
-	objectPullServerCancel   context.CancelFunc
-	objectPullServerListener net.Listener
-	objectPullServerWG       sync.WaitGroup
-	gossipChunks             *gossip.ChunkAssemblyStore
-	gossipSentChunks         *gossip.SentChunkCache
-	// Payloads live only in gossipSentChunks; these are bounded transfer cursors.
-	gossipChunkSends     map[TimerID]*gossipChunkSend
+	mu                   sync.RWMutex
+	slowOperations       map[[2]string]slowGossipOperation
+	scheduler            *Scheduler
+	transport            Transport
+	chunks               *ChunkTransferDriver
 	chunkLimitLastLog    time.Time
 	chunkLimitSuppressed int
-	gossipTransport      *gossip.Transport
-	datagramReceiver     datagramReceiver
-	datagramCancel       context.CancelFunc
-	datagramWG           sync.WaitGroup
 	stopped              bool
 }
 
@@ -107,18 +91,18 @@ func NewGossipDriver(clock Clock, eventBuffer int, gossipState GossipStateStore,
 		eventBuffer = DefaultEventBuffer
 	}
 	driver := &GossipDriver{
-		Gossip:           gossip.NewEngine(),
-		Observability:    observability.NewPeerObservabilityStore(DefaultPeerObservabilityLimit, DefaultPeerObservabilityTTL),
-		gossipState:      gossipState,
-		gossipConfig:     cloneGossipDriverConfig(gossipConfig),
-		events:           make(chan Event, eventBuffer),
-		completions:      make(chan Event, DefaultGossipCompletionBuffer),
-		internalReady:    make(chan Event, 1),
-		gossipChunks:     gossip.NewChunkAssemblyStore(),
-		gossipSentChunks: gossip.NewSentChunkCache(),
-		gossipChunkSends: make(map[TimerID]*gossipChunkSend),
+		Gossip:        gossip.NewEngine(),
+		Observability: observability.NewPeerObservabilityStore(DefaultPeerObservabilityLimit, DefaultPeerObservabilityTTL),
+		gossipState:   gossipState,
+		gossipConfig:  cloneGossipDriverConfig(gossipConfig),
+		events:        make(chan Event, eventBuffer),
+		completions:   make(chan Event, DefaultGossipCompletionBuffer),
+		internalReady: make(chan Event, 1),
 	}
 	driver.scheduler = NewScheduler(clock, driver.completions)
+	driver.chunks = newChunkTransferDriver(&driver.transport, driver.schedulerForRead, gossipState, gossipConfig.PeerID, driver.gossipPeerRevoked, driver.logGossip)
+	driver.objectPull = &ObjectPullDriver{}
+	driver.configureObjectPull(driver.objectPull)
 	return driver
 }
 
@@ -276,43 +260,16 @@ func (driver *GossipDriver) Stop() {
 		return
 	}
 	driver.stopped = true
-	driver.gossipChunkSends = nil
 	driver.internalEvents = nil
 	driver.internalHead = 0
 	driver.internalPending.Store(0)
 	scheduler := driver.scheduler
-	objectPullCancel := driver.objectPullCancel
-	tcpObjectPull := driver.tcpObjectPull
-	objectPullServerCancel := driver.objectPullServerCancel
-	objectPullServerListener := driver.objectPullServerListener
-	datagramCancel := driver.datagramCancel
+	pulls := driver.objectPull
 	driver.mu.Unlock()
-	if datagramCancel != nil {
-		datagramCancel()
-	}
-	if objectPullCancel != nil {
-		objectPullCancel()
-	}
-	if tcpObjectPull != nil {
-		tcpObjectPull.stop()
-	}
-	if objectPullServerCancel != nil {
-		objectPullServerCancel()
-	}
-	if objectPullServerListener != nil {
-		_ = objectPullServerListener.Close()
-	}
+	driver.transport.stop()
+	pulls.stop()
 	scheduler.Stop()
-	driver.datagramWG.Wait()
-	driver.objectPullWG.Wait()
-	driver.objectPullServerWG.Wait()
-	if tcpObjectPull != nil {
-		tcpObjectPull.wg.Wait()
-	}
-	if driver.gossipChunks != nil {
-		driver.gossipChunks.Close()
-	}
-	driver.gossipSentChunks.Close()
+	driver.chunks.stop()
 }
 
 func (driver *GossipDriver) schedulerForRead() *Scheduler {

@@ -515,24 +515,24 @@ RoundTimeout(peer) = max(5s, 5 × estimatedRTT(peer)) + 5s (object pull budget)
 
 ### 7.1 Transport 结构
 
-`gossip.Transport` 是 UDP 传输层的核心实现，管理以下内容：
+`host.Transport` 持有 UDP 收包和 TCP 连接。两条路径按 `PeerID` 存在同一张对端表里。`gossip.UDPTransport` 负责 UDP 报文处理。
 
-| 组件 | 用途 |
+| UDP 状态 | 用途 |
 |------|------|
-| `knownPeers` | 入站白名单（peer ID allowlist） |
-| `outboundAddrs` | 出站地址簿（每个 peer 可能有多个地址） |
-| `lastSeenAddrs` | 临时入站地址缓存（用于回退发送） |
-| `observedPaths` | 已验证的短寿命入站 UDP 路径（NAT 探测结果） |
-| `addrStates` | 每个 peer 每个地址的 reachability 状态 |
-| `replay` | 防重放窗口 |
-| `quotas` | 每个 peer 的 token bucket 配额 |
+| 对端准入 | 检查入站报文的 peer ID |
+| 候选地址 | 保存发现地址和最近确认的地址 |
+| 临时入站路径 | 记录近期收到的包和已验证的短期路径 |
+| 地址质量 | 记录每个候选地址的可达性和退避 |
+| 防重放与配额 | 按 peer ID 检查 nonce、时间和收发用量 |
+
+`ObjectPullDriver` 调用 Transport 拉取目录页和 Zone 快照。`ChunkTransferDriver` 负责 UDP 快照分片的发送、组装和补发。同步轮仍由 `gossip.Engine` 的 `SyncSession` 推进。
 
 ### 7.2 发送流程
 
 ```
 1. 获取 peer 的出站地址列表
 2. 按 reachability 排序：最近成功且无后续失败 > 未尝试/历史已过期 > 最近失败 > backoff 中
-3. 如果出站地址为空，尝试 lastSeenAddr / observedPath
+3. 将近期入站地址及已验证路径纳入候选
 4. 填充 nonce + timestamp（如果为零）
 5. MessagePack 编码
 6. 检查 wire size ≤ maxMessageBytes
@@ -546,10 +546,10 @@ RoundTimeout(peer) = max(5s, 5 × estimatedRTT(peer)) + 5s (object pull budget)
 1. 读取 UDP datagram
 2. 检查 size ≤ maxMessageBytes
 3. MessagePack 解码
-4. 验证 peerID 在 knownPeers 中
+4. 检查 peer ID 的入站准入状态
 5. 检查 quota
 6. 检查 replay（nonce + timestamp）
-7. 更新 lastSeenAddr
+7. 更新临时入站路径
 8. 标记地址成功
 ```
 

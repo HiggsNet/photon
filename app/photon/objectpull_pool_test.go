@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/HiggsNet/photon/pkg/core/gossip"
+	corehost "github.com/HiggsNet/photon/pkg/core/host"
 	"github.com/HiggsNet/photon/pkg/core/zone"
 	photoncrypto "github.com/HiggsNet/photon/pkg/crypto"
 )
@@ -38,15 +39,15 @@ func TestDaemonObjectPullWorkerPullsZone(t *testing.T) {
 	server := newTestDaemonFromOwners(
 		&testApp{}, verified, checkpoint, &photonlinux.LinuxState{}, &appConfig{PeerID: "node-b.catofes."}, time.Second,
 	)
-	if err := server.gossipDriver.StartGossipObjectPullServer(t.Context(), listener, 0, 0); err != nil {
+	if err := server.gossipDriver.StartTCP(t.Context(), corehost.TCPConfig{Listener: listener}); err != nil {
 		_ = listener.Close()
-		t.Fatalf("StartGossipObjectPullServer: %v", err)
+		t.Fatalf("StartTCP: %v", err)
 	}
 	defer server.gossipDriver.Stop()
 
 	config := &appConfig{Bootstrap: []syncConfigPeer{{ID: "node-b.catofes.", Addr: listener.Addr().String()}}}
 	service := newTestDaemonFromOwners(&testApp{}, verified, nil, &photonlinux.LinuxState{}, config, time.Second)
-	completion := service.objectPullExecutor.PullGossipObject(t.Context(), gossip.StartObjectPullAction{PeerID: "node-b.catofes.", Zone: "node-b.catofes."})
+	completion := service.objectPull.PullObject(t.Context(), gossip.StartObjectPullAction{PeerID: "node-b.catofes.", Zone: "node-b.catofes."})
 	if completion.Err != nil {
 		t.Fatalf("object pull failed: %v", completion.Err)
 	}
@@ -64,7 +65,7 @@ func TestDaemonObjectPullWorkerReturnsErrorForUnreachable(t *testing.T) {
 	service := newTestDaemonFromOwners(
 		&testApp{}, verified, checkpoint, runtime, config, time.Second,
 	)
-	completion := service.objectPullExecutor.PullGossipObject(t.Context(), gossip.StartObjectPullAction{PeerID: "node-b.catofes.", Zone: "node-b.catofes."})
+	completion := service.objectPull.PullObject(t.Context(), gossip.StartObjectPullAction{PeerID: "node-b.catofes.", Zone: "node-b.catofes."})
 	if completion.Err == nil {
 		t.Fatal("expected error for unreachable peer")
 	}

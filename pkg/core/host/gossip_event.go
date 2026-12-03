@@ -17,13 +17,13 @@ import (
 const DefaultGossipRelayFanout = 8
 
 type gossipDriverSender struct {
-	transport *gossip.Transport
+	transport *gossip.UDPTransport
 	replyAddr *net.UDPAddr
 }
 
 func (sender gossipDriverSender) SendGossip(_ context.Context, outbound gossip.OutboundMessage) error {
 	if sender.transport == nil {
-		return ErrGossipTransportRequired
+		return ErrUDPTransportRequired
 	}
 	if sender.replyAddr != nil {
 		return sender.transport.SendTo(outbound.PeerID, sender.replyAddr, outbound.Message)
@@ -39,9 +39,9 @@ func (driver *GossipDriver) SyncGossipPeers(ctx context.Context, now time.Time, 
 	if !driver.gossipDiscoveryAvailable() {
 		return false, ErrGossipDriverStopped
 	}
-	transport := driver.gossipTransportForRead()
+	transport := driver.Transport().UDP()
 	if transport == nil {
-		return false, ErrGossipTransportRequired
+		return false, ErrUDPTransportRequired
 	}
 	input := driver.gossipDiscoveryInput("", true)
 	revoked := gossipDiscoveryRevocations(input, now)
@@ -146,9 +146,9 @@ func (driver *GossipDriver) HandleGossipHostEvent(ctx context.Context, hostEvent
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	transport := driver.gossipTransportForRead()
+	transport := driver.Transport().UDP()
 	if transport == nil {
-		return false, ErrGossipTransportRequired
+		return false, ErrUDPTransportRequired
 	}
 	defer driver.wakeGossipInternal()
 	var errs []error
@@ -177,12 +177,12 @@ func (driver *GossipDriver) HandleGossipHostEvent(ctx context.Context, hostEvent
 	return changed, errors.Join(errs...)
 }
 
-func (driver *GossipDriver) handleGossipHostStep(ctx context.Context, hostEvent Event, now time.Time, transport *gossip.Transport) (bool, []gossip.SyncEvent, error) {
+func (driver *GossipDriver) handleGossipHostStep(ctx context.Context, hostEvent Event, now time.Time, transport *gossip.UDPTransport) (bool, []gossip.SyncEvent, error) {
 	if timer, ok := hostEvent.(TimerFired); ok && timer.ID.Namespace == GossipChunkSendNamespace {
 		if !driver.schedulerForRead().Accept(timer) {
 			return false, nil, nil
 		}
-		if err := driver.flushGossipChunkSend(ctx, timer.ID); err != nil {
+		if err := driver.chunks.flushSend(ctx, timer.ID); err != nil {
 			driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseSend, PeerID: timer.ID.Owner, Err: err})
 		}
 		return false, nil, nil
@@ -245,7 +245,7 @@ func (driver *GossipDriver) handleGossipHostStep(ctx context.Context, hostEvent 
 	return driver.handleGossipSessionEvent(ctx, event, now, gossipDriverSender{transport: transport})
 }
 
-func (driver *GossipDriver) acceptGossipInboundPath(ctx context.Context, packet *gossip.Packet, now time.Time, transport *gossip.Transport) {
+func (driver *GossipDriver) acceptGossipInboundPath(ctx context.Context, packet *gossip.Packet, now time.Time, transport *gossip.UDPTransport) {
 	if driver == nil || packet == nil || packet.Message == nil || packet.Addr == nil {
 		return
 	}
@@ -273,22 +273,20 @@ func (driver *GossipDriver) acceptGossipInboundPath(ctx context.Context, packet 
 func (driver *GossipDriver) finishGossipSession(session *gossip.SyncSession) {
 	peerID := session.PeerID
 	driver.CancelGossipTimers(peerID)
-	driver.dropGossipPeerChunks(peerID)
+	driver.chunks.cancelReceive(peerID)
 	driver.removeGossipSession(peerID)
 	driver.startDeferredGossipSession(peerID)
 }
 
 func (driver *GossipDriver) removeGossipSession(peerID string) {
 	driver.Gossip.RemoveSession(peerID)
-	if round := driver.objectPullRounds[peerID]; round != nil && round.stop() {
-		delete(driver.objectPullRounds, peerID)
-	}
+	driver.pulls().cancelRound(peerID)
 }
 
 func (driver *GossipDriver) dropRevokedGossipPeer(peerID string) {
-	driver.persistentObjectPull().revoke(peerID)
+	driver.transport.revokePeer(peerID)
 	driver.CancelGossipTimers(peerID)
-	driver.dropGossipPeerChunks(peerID)
+	driver.chunks.cancelPeer(peerID)
 	driver.removeGossipSession(peerID)
 	driver.Gossip.TakePendingHint(peerID)
 	driver.Observability.Delete(peerID)
@@ -407,25 +405,20 @@ func (driver *GossipDriver) handleGossipSessionEvent(ctx context.Context, event 
 		return false, nil, nil
 	}
 	if typed, ok := event.(*gossip.ChunkRepairTimeoutEvent); ok {
-		nack := driver.gossipChunks.BuildRepairNACK(peerID, typed.TransferID, now)
-		if nack == nil {
-			return false, nil, nil
+		sendErr, timerErr := driver.chunks.repair(ctx, peerID, typed.TransferID, now, sender)
+		if timerErr != nil {
+			driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseTimer, PeerID: peerID, Err: timerErr})
 		}
-		err := sender.SendGossip(ctx, gossip.OutboundMessage{PeerID: peerID, Message: &gossip.Message{Type: gossip.MessageObjectChunkNACK, ObjectChunkNACK: nack}})
-		if scheduleErr := driver.ScheduleGossipChunkRepair(peerID, typed.TransferID); scheduleErr != nil {
-			driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseTimer, PeerID: peerID, Err: scheduleErr})
+		if sendErr != nil {
+			driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseSend, PeerID: peerID, Err: sendErr})
 		}
-		if err != nil {
-			driver.reportGossipIssue(GossipExecutionIssue{Phase: GossipPhaseSend, PeerID: peerID, Err: err})
-			return false, nil, nil
-		}
-		driver.observeChunkRepair(peerID, false, 0, now)
+
 		return false, nil, nil
 	}
 	catalog := driver.readGossipCatalog()
 	switch typed := event.(type) {
 	case *gossip.SyncTimerEvent:
-		typed.DatagramBudget = driver.Transport().MaxMessageBytes()
+		typed.DatagramBudget = driver.Transport().UDP().MaxMessageBytes()
 	case *gossip.PongReceivedEvent:
 		if typed.Pong != nil && typed.Pong.Summary != nil {
 			driver.observeCatalogSummary(peerID, typed.Pong.Summary, now)
@@ -475,7 +468,7 @@ func (driver *GossipDriver) handleGossipSessionEvent(ctx context.Context, event 
 		switch event.(type) {
 		case *gossip.RoundTimeoutEvent, *gossip.CatalogPageTimeoutEvent:
 			// TCP pull timeouts are not evidence against the UDP address.
-			if transport := driver.gossipTransportForRead(); transport != nil && session.State == gossip.SyncSessionFailed {
+			if transport := driver.Transport().UDP(); transport != nil && session.State == gossip.SyncSessionFailed {
 				switch oldState {
 				case gossip.SyncSessionSummarySent:
 					transport.RecordAddrFailure(peerID, transport.LastPingAddr(peerID))

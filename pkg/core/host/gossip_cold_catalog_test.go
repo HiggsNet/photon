@@ -100,7 +100,7 @@ func testGossipColdCatalog(t *testing.T, pullsAtTimeout int) {
 			}
 		}
 	}
-	executor := NewGossipObjectPullExecutor(GossipObjectPullExecutorConfig{
+	executor := NewObjectPullDriver(TCPClientConfig{
 		Client: client, Now: clock.Now,
 		Discovery: func(string) GossipDiscoveryInput {
 			return GossipDiscoveryInput{Network: store.ReadView().State.Network, Bootstrap: map[string]*net.UDPAddr{"bootstrap": {IP: net.ParseIP("127.0.0.1"), Port: 1}}}
@@ -112,7 +112,7 @@ func testGossipColdCatalog(t *testing.T, pullsAtTimeout int) {
 	if pullsAtTimeout == 1 {
 		workers = 1
 	}
-	if err := driver.StartGossipObjectPullWorkers(t.Context(), executor, workers, 64); err != nil {
+	if err := driver.StartTCP(t.Context(), TCPConfig{ObjectPull: executor, Workers: workers, QueueSize: 64}); err != nil {
 		t.Fatal(err)
 	}
 	driver.Gossip.NewSession("bootstrap")
@@ -140,7 +140,7 @@ func testGossipColdCatalog(t *testing.T, pullsAtTimeout int) {
 	}
 	pages()
 	expired, restarted := false, false
-	var oldRound *gossipObjectPullRound
+	var oldRound *objectPullRound
 	deadline := time.NewTimer(3 * time.Second)
 	defer deadline.Stop()
 	for driver.Gossip.Session("bootstrap") != nil || (expireAfterParent && !restarted) {
@@ -182,7 +182,7 @@ func testGossipColdCatalog(t *testing.T, pullsAtTimeout int) {
 					t.Fatal("old round did not start the expected child pulls")
 				}
 			}
-			oldRound = driver.objectPullRounds["bootstrap"]
+			oldRound = driver.pulls().round("bootstrap")
 			if oldRound == nil {
 				t.Fatal("active worker jobs have no round owner")
 			}

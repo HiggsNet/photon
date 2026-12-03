@@ -105,19 +105,19 @@ func startB4AuthorityPeerAt(t *testing.T, ctx context.Context, config *Config, l
 	driver := corehost.NewGossipDriver(nil, 0, source.Store(), corehost.GossipDriverConfig{PeerID: string(gateway), Limits: corestate.DefaultSyncLimits()})
 	peer := &b4AuthorityPeer{state: source, driver: driver, socket: socket, commands: make(chan b4AuthorityCommand), cancel: cancel, done: make(chan struct{}), failures: make(chan error, 1), target: config.ManagedZone}
 	peer.gateways = slices.Clone(config.Gateway.AllowedZones)
-	transport, err := gossip.NewTransport(gossip.Config{PeerID: string(gateway)}, socket)
+	transport, err := gossip.NewUDPTransport(gossip.UDPConfig{PeerID: string(gateway)}, socket)
+	executor := corehost.NewObjectPullDriver(corehost.TCPClientConfig{Client: objectPullClient{}, Discovery: driver.GossipPeerDiscoveryInput})
 	if err == nil {
-		err = driver.StartGossipObjectPullServer(peerCtx, gossipListener{socket}, 0, 0)
-	}
-	executor := corehost.NewGossipObjectPullExecutor(corehost.GossipObjectPullExecutorConfig{Client: objectPullClient{}, Discovery: driver.GossipPeerDiscoveryInput})
-	if err == nil {
-		err = driver.StartGossipObjectPullWorkers(peerCtx, executor, 0, 0)
+		err = driver.StartTCP(peerCtx, corehost.TCPConfig{Listener: gossipListener{socket}, ObjectPull: executor})
 	}
 	if err == nil {
-		err = driver.RefreshGossipDiscovery(time.Now(), transport)
+		err = driver.BindUDP(transport)
 	}
 	if err == nil {
-		err = driver.StartGossipTransport(peerCtx, transport, func(err error) {
+		err = driver.RefreshGossipDiscovery(time.Now())
+	}
+	if err == nil {
+		err = driver.StartUDP(peerCtx, transport, func(err error) {
 			if peerCtx.Err() == nil {
 				peer.recordError(err)
 			}
@@ -151,7 +151,7 @@ func startB4AuthorityPeerAt(t *testing.T, ctx context.Context, config *Config, l
 			case event = <-driver.Completions():
 			case event = <-driver.Continuations():
 			case <-ticker.C:
-				if err := driver.RefreshGossipDiscovery(time.Now(), transport); err != nil && peerCtx.Err() == nil {
+				if err := driver.RefreshGossipDiscovery(time.Now()); err != nil && peerCtx.Err() == nil {
 					peer.recordError(err)
 				}
 				if _, err := driver.SyncGossipPeers(peerCtx, time.Now(), false); err != nil && peerCtx.Err() == nil {

@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	DefaultGossipObjectPullDialTimeout = 1500 * time.Millisecond
-	DefaultGossipObjectPullIOTimeout   = 3 * time.Second
+	DefaultTCPDialTimeout            = 1500 * time.Millisecond
+	DefaultGossipObjectPullIOTimeout = 3 * time.Second
 )
 
 // GossipObjectPullClient performs one Linux TCP exchange. GossipDriver owns
@@ -26,7 +26,7 @@ func (client GossipObjectPullClient) Exchange(ctx context.Context, addr string, 
 	}
 	dialTimeout := client.DialTimeout
 	if dialTimeout <= 0 {
-		dialTimeout = DefaultGossipObjectPullDialTimeout
+		dialTimeout = DefaultTCPDialTimeout
 	}
 	ioTimeout := client.IOTimeout
 	if ioTimeout <= 0 {

@@ -98,7 +98,7 @@ func TestGossipObjectPullClientCancelClosesConnectedSocket(t *testing.T) {
 	}
 }
 
-func TestGossipObjectPullExecutorFallsBackThroughLinuxClient(t *testing.T) {
+func TestObjectPullDriverFallsBackThroughLinuxClient(t *testing.T) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -128,7 +128,7 @@ func TestGossipObjectPullExecutorFallsBackThroughLinuxClient(t *testing.T) {
 	}
 	state.Records[gossip.EndpointRecordKeyUDP] = &zone.Record{Value: value}
 	network.Zones[peer] = state
-	executor := host.NewGossipObjectPullExecutor(host.GossipObjectPullExecutorConfig{
+	executor := host.NewObjectPullDriver(host.TCPClientConfig{
 		Client: GossipObjectPullClient{},
 		Discovery: func(string) host.GossipDiscoveryInput {
 			return host.GossipDiscoveryInput{
@@ -139,7 +139,7 @@ func TestGossipObjectPullExecutorFallsBackThroughLinuxClient(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	result := executor.PullGossipObject(ctx, gossip.StartObjectPullAction{PeerID: peer.String(), Zone: peer})
+	result := executor.PullObject(ctx, gossip.StartObjectPullAction{PeerID: peer.String(), Zone: peer})
 	if result.Err != nil || result.Addr != listener.Addr().String() || result.Snapshot == nil {
 		t.Fatalf("Linux fallback result = %#v", result)
 	}

@@ -340,20 +340,13 @@ root/diff/projection 和 `ApplySnapshot`；`pkg/core/gossip` 直接引用这些 
 `internal/photonwindows`，也不得引入 Windows 专属 snapshot 或“精简 gossip”语义。
 每 peer 无 I/O 的同步 FSM 也位于 `pkg/core/gossip`；Linux daemon 已直接引用公共事件、action 与状态机，
 Photon Windows 后续复用同一入口，不在自己的 composition 中保留类型别名或转发函数。
-有界 packet receive loop 位于 `pkg/core/host`，由唯一 `host.GossipDriver` 持有，只依赖
-`DatagramReceiver` 的 `Receive/Close` capability。Linux `Transport` 与未来 Windows adapter
-共用该 loop；packet 直接进入 GossipDriver 默认的 64 项 event queue，与协议 timer/completion 共用同一
-backpressure 和顺序边界，不创建第二条 packet channel 或 per-packet goroutine。`GossipDriver.Stop` 取消接收、
-关闭 receiver 以解除不感知 context 的阻塞读取，并等待 receive goroutine 退出。`gossip.Transport`
-不再持有 `UDPConn` 或执行 bind/read/write，只通过 `DatagramIO` capability 使用注入的 packet socket；它继续
-统一负责 wire codec、allowlist、replay/quota 和地址选择。Linux 的 bind、`SO_REUSEPORT`、read/write/deadline
-实现位于 `internal/photonlinux`，未来 Windows 注入自己的 adapter，不复制 Transport 策略。
-TCP object-pull 的 listener 生命周期同样由唯一 GossipDriver 持有：平台 composition 只创建并注入
-`net.Listener`，GossipDriver 统一执行有界 accept、连接 deadline、过载关闭、context cancellation 和 shutdown drain。
-`pkg/core/gossip` 继续唯一拥有 object-pull framing、codec 与 request/response 语义；Linux app 目前只保留
-listener/client 的 composition 与 verified-state lookup，不另建 server worker/event queue。公共 host executor 统一
-地址选择、peer 并发、quota、响应校验和 completion/diagnostics 结果；Linux TCP adapter 只执行 dial、deadline 和
-一次 stream exchange，Windows 后续注入等价 adapter 即可。
+`host.Transport` 持有 UDP 接收和 TCP 连接生命周期，Linux 与 Windows 注入各自的 socket adapter。
+UDP 收包协程将报文送入有界输入队列，定时器和 worker 完成结果走独立队列。宿主事件循环逐个分派，推进同一个同步状态机。
+`gossip.UDPTransport` 通过 `DatagramIO` 处理报文编解码、准入、防重放、配额和 UDP 地址选择。
+TCP 连接与 UDP 路径按 peer ID 放在同一张表里。
+
+`host.ObjectPullDriver` 持有拉取队列和 worker，组织目录页与 Zone 快照请求并校验响应。
+Transport 管理 TCP 监听、认证、连接选择和读写。`ChunkTransferDriver` 在事件循环上处理 UDP 快照分片和补发。
 active-session/unsolicited packet classifier 也位于同一 `pkg/core/gossip`；它只按已验证
 message 的 `PeerID` 查询当前 `SyncSession` map，不解释 message type。当前 Linux composition 负责仍未收口的
 responder、状态提交和日志接线；这些公共执行语义应继续进入 GossipDriver，不能在 Windows 再实现一份。

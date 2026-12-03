@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/HiggsNet/photon/pkg/core/gossip"
 	corehost "github.com/HiggsNet/photon/pkg/core/host"
 	corestate "github.com/HiggsNet/photon/pkg/core/state"
 )
@@ -17,7 +16,7 @@ import (
 // runMeshGossip owns protocol dispatch and discovery after startup. The mesh
 // consumes a notification of the latest committed revision and never waits
 // for Gossip verification, persistence, or outbound synchronization.
-func runMeshGossip(ctx context.Context, config *Config, state *State, driver *corehost.GossipDriver, transport *gossip.Transport, logger *slog.Logger, bootstrap map[string]*net.UDPAddr, refresh <-chan map[string]*net.UDPAddr, leafIntents, proxyUpdates <-chan struct{}, published chan<- struct{}) error {
+func runMeshGossip(ctx context.Context, config *Config, state *State, driver *corehost.GossipDriver, logger *slog.Logger, bootstrap map[string]*net.UDPAddr, refresh <-chan map[string]*net.UDPAddr, leafIntents, proxyUpdates <-chan struct{}, published chan<- struct{}) error {
 	store := state.Store()
 	gossipLog := logger.With("component", "gossip")
 	syncPeers := func() {
@@ -61,7 +60,7 @@ func runMeshGossip(ctx context.Context, config *Config, state *State, driver *co
 		case event = <-driver.Continuations():
 		}
 		if refreshDue {
-			if err := driver.RefreshGossipDiscovery(time.Now(), transport); err != nil && ctx.Err() == nil {
+			if err := driver.RefreshGossipDiscovery(time.Now()); err != nil && ctx.Err() == nil {
 				return fmt.Errorf("refresh gossip discovery: %w", err)
 			}
 			syncPeers()
@@ -73,7 +72,7 @@ func runMeshGossip(ctx context.Context, config *Config, state *State, driver *co
 		}
 		if revision := store.VerifiedRevision(); revision != lastRevision {
 			lastRevision = revision
-			if err := driver.RefreshGossipDiscovery(time.Now(), transport); err != nil && ctx.Err() == nil {
+			if err := driver.RefreshGossipDiscovery(time.Now()); err != nil && ctx.Err() == nil {
 				gossipLog.Warn("gossip_discovery_refresh_failed", "error", err)
 			}
 			select {

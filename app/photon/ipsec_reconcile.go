@@ -343,10 +343,10 @@ func (d *Daemon) buildIPsecContactPointQuality(verified *corestate.VerifiedState
 			out[peer][key] = entry.Quality
 		}
 	}
-	if d.gossipDriver == nil || d.gossipDriver.Transport() == nil || verified == nil || verified.Network == nil {
+	if d.gossipDriver == nil || d.gossipDriver.Transport().UDP() == nil || verified == nil || verified.Network == nil {
 		return out
 	}
-	transport := d.gossipDriver.Transport()
+	transport := d.gossipDriver.Transport().UDP()
 	ns := verified.Network
 
 	for _, peerID := range transport.KnownPeerIDs() {

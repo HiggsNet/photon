@@ -50,7 +50,7 @@ func TestGossipDiscoveryPublishesAddressesWithoutPruningCheckpoints(t *testing.T
 	driver.Gossip.NewSession(revoked)
 	driver.Gossip.DeferHint(revoked)
 	driver.Observability.Update(revoked, now, func(peer *observability.PeerDiagnostics) { peer.HintAccepted = 1 })
-	if err := driver.RefreshGossipDiscovery(now, transport); err != nil {
+	if err := driver.RefreshGossipDiscovery(now); err != nil {
 		t.Fatal(err)
 	}
 	if writes != 0 || transport.PeerAddr(revoked) != nil || transport.PeerAddr(healthy) == nil {
@@ -106,7 +106,7 @@ func TestPlanGossipDiscoveryRanksEndpointWithoutCheckpoint(t *testing.T) {
 		t.Fatalf("addresses = %v, want public reflector first", addrs)
 	}
 
-	transport := &gossip.Transport{}
+	transport := &gossip.UDPTransport{}
 	ApplyGossipDiscoveryPlan(transport, plan)
 	if addr := transport.PeerAddr("peer.catofes."); addr == nil || addr.String() != "203.0.113.10:33434" {
 		t.Fatalf("published address = %v", addr)
@@ -119,7 +119,7 @@ func TestPlanGossipDiscoveryReplacesAndExpiresEndpoint(t *testing.T) {
 	network, _ := signedDiscoveryNetwork(t, peerID, true, []gossip.EndpointEntry{{
 		Address: "127.0.0.1", Port: 10000, Source: "advertise", LastObserved: now.Unix(),
 	}}, now)
-	transport := &gossip.Transport{}
+	transport := &gossip.UDPTransport{}
 	transport.AddPeer(peerID, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9999})
 	ApplyGossipDiscoveryPlan(transport, PlanGossipDiscovery(GossipDiscoveryInput{Network: network}, now))
 	if got := transport.PeerAddr(peerID); got == nil || got.String() != "127.0.0.1:10000" {
@@ -146,7 +146,7 @@ func TestObservedPathParticipatesInOutboundAndExpires(t *testing.T) {
 	if peers := GossipOutboundPeers(input, now); len(peers) != 1 || peers[0] != "peer.catofes." {
 		t.Fatalf("outbound peers = %v", peers)
 	}
-	transport := &gossip.Transport{}
+	transport := &gossip.UDPTransport{}
 	ApplyGossipDiscoveryPlan(transport, PlanGossipDiscovery(input, now))
 	if addr := transport.ObservedPeerAddr("peer.catofes."); addr == nil || addr.String() != "127.0.0.1:2000" {
 		t.Fatalf("observed address = %v", addr)
@@ -239,7 +239,7 @@ func TestApplyGossipDiscoveryPlanRestoresActiveObservedPaths(t *testing.T) {
 	if len(input.Peers[peerID.String()].ObservedGraceEndpoints) != 2 {
 		t.Fatal("planning compacted checkpoint grace input")
 	}
-	transport := &gossip.Transport{}
+	transport := &gossip.UDPTransport{}
 	ApplyGossipDiscoveryPlan(transport, plan)
 	if addr := transport.PeerAddr(peerID.String()); addr == nil || addr.String() != "203.0.113.10:33434" {
 		t.Fatalf("repaired endpoint = %v", addr)
@@ -258,7 +258,7 @@ func TestPlanGossipDiscoveryRepairsBootstrapWithoutVerifiedZone(t *testing.T) {
 		Bootstrap:      map[string]*net.UDPAddr{peerID: {IP: net.ParseIP("127.0.0.1"), Port: 33434}},
 		BootstrapPeers: []string{peerID},
 	}, now)
-	transport := &gossip.Transport{}
+	transport := &gossip.UDPTransport{}
 	ApplyGossipDiscoveryPlan(transport, plan)
 	if addr := transport.PeerAddr(peerID); addr == nil || addr.String() != "127.0.0.1:33434" {
 		t.Fatalf("bootstrap address = %v", addr)
@@ -541,7 +541,7 @@ func TestRememberedGossipEndpointIsAStartupCandidateOnlyForVerifiedPeer(t *testi
 	}
 	plan := PlanGossipDiscovery(input, now)
 	datagram := &memoryGossipDatagram{}
-	transport, err := gossip.NewTransport(gossip.Config{PeerID: "local.catofes."}, datagram)
+	transport, err := gossip.NewUDPTransport(gossip.UDPConfig{PeerID: "local.catofes."}, datagram)
 	if err != nil {
 		t.Fatal(err)
 	}

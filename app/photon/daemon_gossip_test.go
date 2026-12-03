@@ -58,7 +58,7 @@ func TestDaemonDiscoveryRefreshesAddressEvenWhenTunnelIsSuspended(t *testing.T) 
 		&testApp{Config: defaultAppConfig(), Clock: func() time.Time { return now }},
 		verified, checkpoint, runtime, config, time.Second,
 	)
-	transport := &gossip.Transport{}
+	transport := &gossip.UDPTransport{}
 	setTestGossipTransport(t, service, transport)
 	service.refreshGossipDiscovery()
 	if addr := transport.PeerAddr("node-b.catofes."); addr == nil || addr.String() != "203.0.113.10:33434" {
@@ -72,7 +72,7 @@ func TestDaemonDiscoveryRefreshRepairsTransportWithoutAdvancingRevision(t *testi
 	putVerifiedEndpointRecord(t, verified, "203.0.113.10", 33434, now)
 	runtime := &testApp{Config: defaultAppConfig(), Clock: func() time.Time { return now }}
 	service := newTestDaemonFromOwners(runtime, verified, checkpoint, runtimeState, config, time.Second)
-	transport := &gossip.Transport{}
+	transport := &gossip.UDPTransport{}
 	setTestGossipTransport(t, service, transport)
 
 	before := uint64(service.State.Common.VerifiedRevision())

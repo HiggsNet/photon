@@ -96,7 +96,7 @@ Daemon 是 Photon 中唯一长期运行的系统进程。它不在每次 CLI 调
 | `ipsecDirty` | `bool` | IPsec reconcile 待调度标记 |
 | `routingDirty` | `bool` | Routing reconcile 待调度标记 |
 | `firewallDirty` | `bool` | Firewall reconcile 待调度标记 |
-| `objectPullExecutor` | `*host.GossipObjectPullExecutor` | Linux TCP exchange 注入点；worker 生命周期由 GossipDriver 管理 |
+| `objectPull` | `*corehost.ObjectPullDriver` | 持有目录页与 Zone 拉取的任务队列和 worker，通过 Transport 完成 TCP exchange |
 
 **DaemonEvent 类型**（[`daemon.go`](../../app/photon/daemon.go)）：
 

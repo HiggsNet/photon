@@ -274,23 +274,19 @@ func discoveryTCPAddressFromUDP(udp *net.UDPAddr) string {
 }
 
 // RefreshGossipDiscovery rebuilds the transport's in-memory address book.
-func (driver *GossipDriver) RefreshGossipDiscovery(now time.Time, transport *gossip.Transport) error {
+func (driver *GossipDriver) RefreshGossipDiscovery(now time.Time) error {
 	if !driver.gossipDiscoveryAvailable() {
 		return ErrGossipDriverStopped
 	}
 	input := driver.gossipDiscoveryInput("", true)
 	plan := PlanGossipDiscovery(input, now)
-	ApplyGossipDiscoveryPlan(transport, plan)
-	if pool := driver.persistentObjectPull(); pool != nil {
-		pool.refresh(input.verifiedRevision, plan.Revoked)
-		pool.discoverPeers(input, now)
-	}
+	driver.transport.refreshPeers(input, plan, now)
 	return nil
 }
 
 // publishGossipObservedPath copies the current observed path into the
 // transport address book after packet verification and the live update.
-func (driver *GossipDriver) publishGossipObservedPath(peerID string, now time.Time, transport *gossip.Transport, verification gossipObservedVerification) error {
+func (driver *GossipDriver) publishGossipObservedPath(peerID string, now time.Time, transport *gossip.UDPTransport, verification gossipObservedVerification) error {
 	if !driver.gossipDiscoveryAvailable() {
 		return ErrGossipDriverStopped
 	}
@@ -315,8 +311,8 @@ func (driver *GossipDriver) publishGossipObservedPath(peerID string, now time.Ti
 	transport.SetObservedPeerPaths(peerID, paths, preferGossipObserved(input.Peers[peerID], transport.PeerAddr(peerID)))
 	if verification.confirmedChanged {
 		transport.SetRememberedPeerAddr(peerID, parseRememberedAddr(input.Peers[peerID].LastSuccessfulEndpoint))
-		if pool := driver.persistentObjectPull(); pool != nil {
-			pool.discover(peerID)
+		if tcp := driver.transport.tcpForRead(); tcp != nil {
+			tcp.discover(peerID)
 		}
 	}
 	return nil
@@ -394,7 +390,7 @@ func gossipDiscoveryRevocations(input GossipDiscoveryInput, now time.Time) map[z
 	return revoked
 }
 
-func ApplyGossipDiscoveryPlan(transport *gossip.Transport, plan GossipDiscoveryPlan) {
+func ApplyGossipDiscoveryPlan(transport *gossip.UDPTransport, plan GossipDiscoveryPlan) {
 	if transport == nil {
 		return
 	}

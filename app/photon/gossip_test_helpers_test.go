@@ -28,19 +28,19 @@ func (datagram *testGossipDatagram) LocalAddr() *net.UDPAddr { return datagram.a
 func (*testGossipDatagram) SetReadDeadline(time.Time) error  { return nil }
 func (*testGossipDatagram) Close() error                     { return nil }
 
-func setTestGossipTransport(t *testing.T, service *Daemon, transport *gossip.Transport) {
+func setTestGossipTransport(t *testing.T, service *Daemon, transport *gossip.UDPTransport) {
 	t.Helper()
-	if err := service.gossipDriver.BindGossipTransport(transport); err != nil {
+	if err := service.gossipDriver.BindUDP(transport); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func listenTestGossipTransport(listenAddr string, config gossip.Config) (*gossip.Transport, error) {
+func listenTestGossipTransport(listenAddr string, config gossip.UDPConfig) (*gossip.UDPTransport, error) {
 	datagram, err := photonlinux.ListenGossipDatagram(listenAddr)
 	if err != nil {
 		return nil, err
 	}
-	transport, err := gossip.NewTransport(config, datagram)
+	transport, err := gossip.NewUDPTransport(config, datagram)
 	if err != nil {
 		_ = datagram.Close()
 		return nil, err
@@ -48,7 +48,7 @@ func listenTestGossipTransport(listenAddr string, config gossip.Config) (*gossip
 	return transport, nil
 }
 
-func receiveWithContext(ctx context.Context, transport *gossip.Transport, deadline time.Time) (*gossip.Packet, error) {
+func receiveWithContext(ctx context.Context, transport *gossip.UDPTransport, deadline time.Time) (*gossip.Packet, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -71,7 +71,7 @@ func receiveWithContext(ctx context.Context, transport *gossip.Transport, deadli
 	}
 }
 
-func receiveWithDeadline(transport *gossip.Transport, deadline time.Time) (*gossip.Packet, error) {
+func receiveWithDeadline(transport *gossip.UDPTransport, deadline time.Time) (*gossip.Packet, error) {
 	if err := transport.SetReadDeadline(deadline); err != nil {
 		return nil, err
 	}
@@ -96,7 +96,7 @@ func isReceiveTimeout(err error) bool {
 }
 
 func TestGossipTestHelpersPreserveReceiveErrors(t *testing.T) {
-	transport, err := gossip.NewTransport(gossip.Config{PeerID: "local.catofes."}, &testGossipDatagram{})
+	transport, err := gossip.NewUDPTransport(gossip.UDPConfig{PeerID: "local.catofes."}, &testGossipDatagram{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestGossipTestHelpersPreserveReceiveErrors(t *testing.T) {
 	if _, err := receiveWithDeadline(transport, time.Now().Add(-time.Second)); !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("receive error = %v, want closed socket even after deadline", err)
 	}
-	if err := pumpEventLoopSync(t.Context(), nil, []*gossip.Transport{transport}); !errors.Is(err, net.ErrClosed) {
+	if err := pumpEventLoopSync(t.Context(), nil, []*gossip.UDPTransport{transport}); !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("pump error = %v, want closed socket", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -114,7 +114,7 @@ func TestGossipTestHelpersPreserveReceiveErrors(t *testing.T) {
 	}
 }
 
-func pumpEventLoopSync(ctx context.Context, services []*Daemon, transports []*gossip.Transport) error {
+func pumpEventLoopSync(ctx context.Context, services []*Daemon, transports []*gossip.UDPTransport) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err

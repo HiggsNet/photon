@@ -116,7 +116,7 @@ type memoryHostNode struct {
 	runtime   *corehost.GossipDriver
 	storeRoot *State
 	store     *corestate.Store
-	transport *gossip.Transport
+	transport *gossip.UDPTransport
 	ctx       context.Context
 	cancel    context.CancelFunc
 	done      chan struct{}
@@ -125,7 +125,7 @@ type memoryHostNode struct {
 	err   error
 }
 
-func newMemoryHostNode(state *State, transport *gossip.Transport) *memoryHostNode {
+func newMemoryHostNode(state *State, transport *gossip.UDPTransport) *memoryHostNode {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &memoryHostNode{
 		runtime: corehost.NewGossipDriver(corehost.NewClock(nil), corehost.DefaultEventBuffer, state.Store(), corehost.GossipDriverConfig{
@@ -142,7 +142,7 @@ func newMemoryHostNode(state *State, transport *gossip.Transport) *memoryHostNod
 
 func (node *memoryHostNode) start(t *testing.T) {
 	t.Helper()
-	if err := node.runtime.StartGossipTransport(node.ctx, node.transport, node.recordError); err != nil {
+	if err := node.runtime.StartUDP(node.ctx, node.transport, node.recordError); err != nil {
 		t.Fatal(err)
 	}
 	go node.run()
@@ -180,7 +180,7 @@ func (node *memoryHostNode) beginSync(t *testing.T, peerID string) {
 
 func (node *memoryHostNode) startObjectPull(t *testing.T, remote *memoryHostNode) {
 	t.Helper()
-	executor := corehost.NewGossipObjectPullExecutor(corehost.GossipObjectPullExecutorConfig{
+	executor := corehost.NewObjectPullDriver(corehost.TCPClientConfig{
 		Client: memoryObjectPullClient{store: remote.store},
 		Discovery: func(peerID string) corehost.GossipDiscoveryInput {
 			input := node.runtime.GossipPeerDiscoveryInput(peerID)
@@ -188,7 +188,7 @@ func (node *memoryHostNode) startObjectPull(t *testing.T, remote *memoryHostNode
 			return input
 		},
 	})
-	if err := node.runtime.StartGossipObjectPullWorkers(node.ctx, executor, 1, 4); err != nil {
+	if err := node.runtime.StartTCP(node.ctx, corehost.TCPConfig{ObjectPull: executor, Workers: 1, QueueSize: 4}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -338,9 +338,9 @@ func writeWindowsCommon(t *testing.T, path string, verified *corestate.VerifiedS
 	}
 }
 
-func newWindowsGossipTransport(t *testing.T, local, peer string, datagram *memoryGossipDatagram, peerAddr *net.UDPAddr) *gossip.Transport {
+func newWindowsGossipTransport(t *testing.T, local, peer string, datagram *memoryGossipDatagram, peerAddr *net.UDPAddr) *gossip.UDPTransport {
 	t.Helper()
-	transport, err := gossip.NewTransport(gossip.Config{
+	transport, err := gossip.NewUDPTransport(gossip.UDPConfig{
 		PeerID:     local,
 		KnownPeers: map[string]*net.UDPAddr{peer: peerAddr},
 	}, datagram)

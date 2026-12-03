@@ -269,7 +269,7 @@ func recoveryPullZones(ctx context.Context, paths []zone.ZonePath, peerID string
 	defer gossipDriver.Stop()
 
 	deadline := time.Now().Add(timeout)
-	pullExecutor := corehost.NewGossipObjectPullExecutor(corehost.GossipObjectPullExecutorConfig{
+	pullExecutor := corehost.NewObjectPullDriver(corehost.TCPClientConfig{
 		Client:    photonlinux.GossipObjectPullClient{},
 		Discovery: gossipDriver.GossipPeerDiscoveryInput,
 		Now:       time.Now,
@@ -284,7 +284,7 @@ func recoveryPullZones(ctx context.Context, paths []zone.ZonePath, peerID string
 		default:
 		}
 		pullCtx, cancel := context.WithDeadline(ctx, deadline)
-		completion := pullExecutor.PullGossipObject(pullCtx, gossip.StartObjectPullAction{PeerID: peerID, Zone: path})
+		completion := pullExecutor.PullObject(pullCtx, gossip.StartObjectPullAction{PeerID: peerID, Zone: path})
 		cancel()
 		if completion.Err != nil {
 			return fmt.Errorf("recover %s from %s: %w", path, peerID, completion.Err)

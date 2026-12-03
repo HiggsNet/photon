@@ -15,17 +15,17 @@ import (
 
 const tcpObjectPullQueue = 4
 
-type tcpObjectPullWrite struct {
+type tcpWrite struct {
 	frame   gossip.ObjectPullFrame
 	respond bool
 }
 
-type tcpObjectPullSession struct {
+type tcpSession struct {
 	conn      *tls.Conn
 	peer      string
 	protocol  string
 	connected time.Time
-	sent      chan tcpObjectPullWrite
+	sent      chan tcpWrite
 	done      chan struct{}
 	closeOnce sync.Once
 
@@ -35,15 +35,15 @@ type tcpObjectPullSession struct {
 	err     error
 }
 
-func newTCPObjectPullSession(conn *tls.Conn, peer string) *tcpObjectPullSession {
-	return &tcpObjectPullSession{
+func newTCPSession(conn *tls.Conn, peer string) *tcpSession {
+	return &tcpSession{
 		conn: conn, peer: peer, protocol: conn.ConnectionState().NegotiatedProtocol, connected: time.Now(),
-		sent: make(chan tcpObjectPullWrite, tcpObjectPullQueue), done: make(chan struct{}),
+		sent: make(chan tcpWrite, tcpObjectPullQueue), done: make(chan struct{}),
 		pending: make(map[uint64]chan *gossip.ObjectPullResponse),
 	}
 }
 
-func (s *tcpObjectPullSession) close(err error) {
+func (s *tcpSession) close(err error) {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
 		s.err = err
@@ -53,13 +53,13 @@ func (s *tcpObjectPullSession) close(err error) {
 	})
 }
 
-func (s *tcpObjectPullSession) failure() error {
+func (s *tcpSession) failure() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.err
 }
 
-func (s *tcpObjectPullSession) exchange(ctx context.Context, request *gossip.ObjectPullRequest) (*gossip.ObjectPullResponse, error) {
+func (s *tcpSession) exchange(ctx context.Context, request *gossip.ObjectPullRequest) (*gossip.ObjectPullResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -85,7 +85,7 @@ func (s *tcpObjectPullSession) exchange(ctx context.Context, request *gossip.Obj
 	}()
 
 	select {
-	case s.sent <- tcpObjectPullWrite{frame: gossip.ObjectPullFrame{ID: id, Request: request}}:
+	case s.sent <- tcpWrite{frame: gossip.ObjectPullFrame{ID: id, Request: request}}:
 	case <-s.done:
 		return nil, s.failure()
 	case <-ctx.Done():
@@ -110,7 +110,7 @@ func (s *tcpObjectPullSession) exchange(ctx context.Context, request *gossip.Obj
 	}
 }
 
-func (s *tcpObjectPullSession) run(ctx context.Context, serve chan struct{}, respond func(*gossip.ObjectPullRequest) *gossip.ObjectPullResponse) {
+func (s *tcpSession) run(ctx context.Context, serve chan struct{}, respond func(*gossip.ObjectPullRequest) *gossip.ObjectPullResponse) {
 	stop := context.AfterFunc(ctx, func() { s.close(context.Canceled) })
 	defer stop()
 	writerDone := make(chan struct{})
@@ -145,7 +145,7 @@ func (s *tcpObjectPullSession) run(ctx context.Context, serve chan struct{}, res
 		}
 		if frame.Request != nil {
 			select {
-			case s.sent <- tcpObjectPullWrite{frame: frame, respond: true}:
+			case s.sent <- tcpWrite{frame: frame, respond: true}:
 				continue
 			default:
 				s.close(ErrGossipObjectPullQueueFull)
@@ -164,7 +164,7 @@ func (s *tcpObjectPullSession) run(ctx context.Context, serve chan struct{}, res
 
 // The reader only enqueues requests. Resolve and send a snapshot on the writer,
 // bounding large in-flight responses across both connection directions.
-func (s *tcpObjectPullSession) write(item tcpObjectPullWrite, serve chan struct{}, respond func(*gossip.ObjectPullRequest) *gossip.ObjectPullResponse) error {
+func (s *tcpSession) write(item tcpWrite, serve chan struct{}, respond func(*gossip.ObjectPullRequest) *gossip.ObjectPullResponse) error {
 	frame := item.frame
 	if item.respond {
 		select {

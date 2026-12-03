@@ -21,7 +21,7 @@ var (
 
 type Clock func() time.Time
 
-type Config struct {
+type UDPConfig struct {
 	PeerID          string
 	KnownPeers      map[string]*net.UDPAddr
 	MaxMessageBytes int
@@ -31,8 +31,8 @@ type Config struct {
 	Log             func(Event)
 }
 
-// DatagramIO is the injected packet-socket capability used by Transport.
-// Its implementation owns bind/read/write/deadline/close; Transport owns
+// DatagramIO is the injected packet-socket capability used by UDPTransport.
+// Its implementation owns bind/read/write/deadline/close; UDPTransport owns
 // gossip wire encoding, validation and peer/address policy.
 type DatagramIO interface {
 	ReadDatagram(buffer []byte) (int, *net.UDPAddr, error)
@@ -42,27 +42,84 @@ type DatagramIO interface {
 	Close() error
 }
 
-type Transport struct {
+type UDPTransport struct {
 	datagram        DatagramIO
 	peerID          string
-	knownPeers      map[string]struct{} // inbound allowlist
-	knownMu         sync.RWMutex
-	outboundAddrs   map[string][]*net.UDPAddr // addresses used for Send
-	rememberedAddrs map[string]*net.UDPAddr   // last confirmed addresses from the peer state owner
-	outboundMu      sync.RWMutex
-	recentInbound   map[string]recentInboundPath // short-lived paths learned from accepted inbound packets
-	recentInboundMu sync.Mutex
-	observedPaths   map[string]observedPath // verified short-lived inbound UDP paths
-	observedMu      sync.RWMutex
-	addrStates      map[string]map[string]*addrState // per-peer per-address reachability state
-	addrStateMu     sync.RWMutex
-	lastSentAddr    map[string]peerSentAddresses
-	lastSentMu      sync.RWMutex
+	peerMu          sync.RWMutex
+	peers           UDPPeerTable
 	maxMessageBytes int
 	replay          *ReplayWindow
 	quotas          *PeerQuotas
 	clock           Clock
 	log             func(Event)
+}
+
+// UDPPeer contains the UDP state for a single peer. UDPTransport serializes access.
+type UDPPeer struct {
+	known      bool
+	outbound   []*net.UDPAddr
+	remembered *net.UDPAddr
+	recent     recentInboundPath
+	observed   observedPath
+	addresses  map[string]*addrState
+	sent       peerSentAddresses
+}
+
+// UDPPeerTable lets the host store UDP and TCP state under one peer ID.
+type UDPPeerTable interface {
+	UDPPeer(string) *UDPPeer
+	SetUDPPeer(string, *UDPPeer)
+	UDPPeers() map[string]*UDPPeer
+}
+
+type udpPeerMap map[string]*UDPPeer
+
+func (peers udpPeerMap) UDPPeer(id string) *UDPPeer    { return peers[id] }
+func (peers udpPeerMap) UDPPeers() map[string]*UDPPeer { return peers }
+func (peers udpPeerMap) SetUDPPeer(id string, peer *UDPPeer) {
+	if peer == nil {
+		delete(peers, id)
+	} else {
+		peers[id] = peer
+	}
+}
+
+// BindPeerTable transfers peer state before receiving. Nil detaches into a local table.
+func (t *UDPTransport) BindPeerTable(table UDPPeerTable) {
+	t.peerMu.Lock()
+	defer t.peerMu.Unlock()
+	if table == nil {
+		table = make(udpPeerMap)
+	}
+	if t.peers != nil {
+		for id, peer := range t.peers.UDPPeers() {
+			table.SetUDPPeer(id, peer)
+		}
+	}
+	t.peers = table
+}
+
+var emptyUDPPeer UDPPeer
+
+func (t *UDPTransport) peer(id string) *UDPPeer {
+	if t.peers != nil {
+		if peer := t.peers.UDPPeer(id); peer != nil {
+			return peer
+		}
+	}
+	return &emptyUDPPeer
+}
+
+func (t *UDPTransport) ensurePeer(id string) *UDPPeer {
+	if t.peers == nil {
+		t.peers = make(udpPeerMap)
+	}
+	peer := t.peers.UDPPeer(id)
+	if peer == nil {
+		peer = &UDPPeer{}
+		t.peers.SetUDPPeer(id, peer)
+	}
+	return peer
 }
 
 type peerSentAddresses struct {
@@ -132,7 +189,7 @@ type ObservedPath struct {
 	Until time.Time
 }
 
-func NewTransport(config Config, datagram DatagramIO) (*Transport, error) {
+func NewUDPTransport(config UDPConfig, datagram DatagramIO) (*UDPTransport, error) {
 	if config.PeerID == "" {
 		return nil, errors.New("local gossip peer id is empty")
 	}
@@ -151,7 +208,7 @@ func NewTransport(config Config, datagram DatagramIO) (*Transport, error) {
 	if replay == nil {
 		replay = NewReplayWindow(0)
 	}
-	t := &Transport{
+	t := &UDPTransport{
 		datagram:        datagram,
 		peerID:          config.PeerID,
 		maxMessageBytes: maxMessageBytes,
@@ -167,7 +224,7 @@ func NewTransport(config Config, datagram DatagramIO) (*Transport, error) {
 }
 
 // MaxMessageBytes returns the configured datagram size limit.
-func (t *Transport) MaxMessageBytes() int {
+func (t *UDPTransport) MaxMessageBytes() int {
 	if t == nil {
 		return DefaultDatagramBudget
 	}
@@ -175,7 +232,7 @@ func (t *Transport) MaxMessageBytes() int {
 }
 
 // ChunkSendBudget uses this transport's actual limiter, including custom rates.
-func (t *Transport) ChunkSendBudget(chunks int) time.Duration {
+func (t *UDPTransport) ChunkSendBudget(chunks int) time.Duration {
 	if t == nil || t.quotas == nil {
 		return ChunkTransferTTL
 	}
@@ -183,42 +240,41 @@ func (t *Transport) ChunkSendBudget(chunks int) time.Duration {
 }
 
 // PeerID returns the local peer ID attached to outbound messages.
-func (t *Transport) PeerID() string {
+func (t *UDPTransport) PeerID() string {
 	if t == nil {
 		return ""
 	}
 	return t.peerID
 }
 
-func (t *Transport) Close() error {
+func (t *UDPTransport) Close() error {
 	if t == nil || t.datagram == nil {
 		return nil
 	}
 	return t.datagram.Close()
 }
 
-func (t *Transport) LocalAddr() *net.UDPAddr {
+func (t *UDPTransport) LocalAddr() *net.UDPAddr {
 	if t == nil || t.datagram == nil {
 		return nil
 	}
 	return t.datagram.LocalAddr()
 }
 
-func (t *Transport) SetReadDeadline(deadline time.Time) error {
+func (t *UDPTransport) SetReadDeadline(deadline time.Time) error {
 	if t == nil || t.datagram == nil {
 		return nil
 	}
 	return t.datagram.SetReadDeadline(deadline)
 }
 
-func (t *Transport) Send(peerID string, message *Message) error {
+func (t *UDPTransport) Send(peerID string, message *Message) error {
 	if message != nil && message.Type == MessagePing {
-		t.lastSentMu.Lock()
-		if sent, ok := t.lastSentAddr[peerID]; ok {
-			sent.ping = ""
-			t.lastSentAddr[peerID] = sent
+		t.peerMu.Lock()
+		if peer := t.peer(peerID); peer != &emptyUDPPeer {
+			peer.sent.ping = ""
 		}
-		t.lastSentMu.Unlock()
+		t.peerMu.Unlock()
 	}
 	addrs := t.sendAddrsFor(peerID)
 	if len(addrs) == 0 {
@@ -235,10 +291,10 @@ func (t *Transport) Send(peerID string, message *Message) error {
 }
 
 // SendTo replies to a known peer at an explicit address. It is intended for
-// request-scoped responses to an address that Transport.Receive has just
+// request-scoped responses to an address that UDPTransport.Receive has just
 // validated and returned. It does not install addr as a durable outbound or
 // observed path.
-func (t *Transport) SendTo(peerID string, addr *net.UDPAddr, message *Message) error {
+func (t *UDPTransport) SendTo(peerID string, addr *net.UDPAddr, message *Message) error {
 	if t == nil || addr == nil {
 		return ErrUnknownPeer
 	}
@@ -256,7 +312,7 @@ func (t *Transport) SendTo(peerID string, addr *net.UDPAddr, message *Message) e
 	return t.sendToAddrs(peerID, message, []*net.UDPAddr{&copied})
 }
 
-func (t *Transport) sendToAddrs(peerID string, message *Message, addrs []*net.UDPAddr) error {
+func (t *UDPTransport) sendToAddrs(peerID string, message *Message, addrs []*net.UDPAddr) error {
 	start := t.now()
 	event := Event{Direction: "send", PeerID: peerID}
 	if message != nil {
@@ -312,17 +368,13 @@ func (t *Transport) sendToAddrs(peerID string, message *Message, addrs []*net.UD
 		t.logEvent(event, lastErr, start)
 	}
 	if sentAddr != nil {
-		t.lastSentMu.Lock()
-		if t.lastSentAddr == nil {
-			t.lastSentAddr = make(map[string]peerSentAddresses)
-		}
-		sent := t.lastSentAddr[peerID]
+		t.peerMu.Lock()
+		sent := &t.ensurePeer(peerID).sent
 		sent.last = sentAddr.String()
 		if message.Type == MessagePing {
 			sent.ping = sent.last
 		}
-		t.lastSentAddr[peerID] = sent
-		t.lastSentMu.Unlock()
+		t.peerMu.Unlock()
 		t.logEvent(event, nil, start)
 		return nil
 	}
@@ -332,7 +384,7 @@ func (t *Transport) sendToAddrs(peerID string, message *Message, addrs []*net.UD
 // sendAddrsFor returns the candidate addresses for a peer ordered by
 // reachability state. Recent failures override older successes; otherwise the
 // discovery order is preserved. UDP write success alone is not reachability.
-func (t *Transport) sendAddrsFor(peerID string) []*net.UDPAddr {
+func (t *UDPTransport) sendAddrsFor(peerID string) []*net.UDPAddr {
 	if t == nil || peerID == "" {
 		return nil
 	}
@@ -340,22 +392,22 @@ func (t *Transport) sendAddrsFor(peerID string) []*net.UDPAddr {
 	var outbound, observed []*net.UDPAddr
 	var preferObservedFirst bool
 
-	t.outboundMu.RLock()
-	outbound = appendUDPAddrCopies(nil, t.rememberedAddrs[peerID])
-	outbound = appendUDPAddrCopies(outbound, t.outboundAddrs[peerID]...)
-	t.outboundMu.RUnlock()
-
-	t.observedMu.RLock()
+	t.peerMu.RLock()
+	peer := t.peer(peerID)
+	outbound = appendUDPAddrCopies(nil, peer.remembered)
+	outbound = appendUDPAddrCopies(outbound, peer.outbound...)
 	if obs := t.activeObservedPath(peerID); len(obs.Paths) > 0 {
-		observed = make([]*net.UDPAddr, 0, len(obs.Paths))
 		for _, path := range obs.Paths {
 			observed = append(observed, path.Addr)
 		}
 		preferObservedFirst = obs.PreferFirst
 	}
-	t.observedMu.RUnlock()
-
-	recentInbound := t.activeRecentInboundPath(peerID)
+	var recentInbound *net.UDPAddr
+	if path := peer.recent; path.Addr != nil && (path.Until.IsZero() || t.now().Before(path.Until)) {
+		copied := *path.Addr
+		recentInbound = &copied
+	}
+	t.peerMu.RUnlock()
 
 	// A recently accepted packet is the strongest live reachability signal for
 	// an active session, especially when the peer is behind NAT. Keep it ahead
@@ -380,7 +432,7 @@ func (t *Transport) sendAddrsFor(peerID string) []*net.UDPAddr {
 	return addrs
 }
 
-func addrSendRank(addr *net.UDPAddr, peerID string, t *Transport, now time.Time) int {
+func addrSendRank(addr *net.UDPAddr, peerID string, t *UDPTransport, now time.Time) int {
 	state := t.getAddrState(peerID, addr.String())
 	if state == nil {
 		return 1
@@ -397,7 +449,7 @@ func addrSendRank(addr *net.UDPAddr, peerID string, t *Transport, now time.Time)
 	return 1
 }
 
-func (t *Transport) Receive() (*Packet, error) {
+func (t *UDPTransport) Receive() (*Packet, error) {
 	start := t.now()
 	buf := make([]byte, t.maxMessageBytes+1)
 	n, addr, err := t.datagram.ReadDatagram(buf)
@@ -438,16 +490,13 @@ func (t *Transport) Receive() (*Packet, error) {
 		t.logEvent(event, err, start)
 		return nil, err
 	}
-	t.recentInboundMu.Lock()
-	if t.recentInbound == nil {
-		t.recentInbound = make(map[string]recentInboundPath)
-	}
+	t.peerMu.Lock()
 	copied := *addr
-	t.recentInbound[message.PeerID] = recentInboundPath{
+	t.ensurePeer(message.PeerID).recent = recentInboundPath{
 		Addr:  &copied,
 		Until: t.now().Add(recentInboundPathTTL),
 	}
-	t.recentInboundMu.Unlock()
+	t.peerMu.Unlock()
 	t.RecordAddrSuccess(message.PeerID, addr)
 	t.logEvent(event, nil, start)
 	return &Packet{Message: message, Addr: addr, Bytes: n}, nil
@@ -456,16 +505,16 @@ func (t *Transport) Receive() (*Packet, error) {
 // validatePeer only checks whether the peer_id is known.
 // Address binding has been removed; identity is established by upper-layer
 // cryptographic verification (VerifyChain / VerifyRecord).
-func (t *Transport) validatePeer(peerID string) error {
-	t.knownMu.RLock()
-	defer t.knownMu.RUnlock()
-	if _, ok := t.knownPeers[peerID]; !ok {
+func (t *UDPTransport) validatePeer(peerID string) error {
+	t.peerMu.RLock()
+	defer t.peerMu.RUnlock()
+	if !t.peer(peerID).known {
 		return ErrUnknownPeer
 	}
 	return nil
 }
 
-func (t *Transport) logEvent(event Event, err error, start time.Time) {
+func (t *UDPTransport) logEvent(event Event, err error, start time.Time) {
 	if err != nil {
 		var quotaErr *QuotaExceededError
 		if errors.As(err, &quotaErr) {
@@ -592,10 +641,10 @@ func objectCost(message *Message) int64 {
 }
 
 // PeerAddr returns the preferred (first) outbound address for a peer.
-func (t *Transport) PeerAddr(peerID string) *net.UDPAddr {
-	t.outboundMu.RLock()
-	defer t.outboundMu.RUnlock()
-	addrs := t.outboundAddrs[peerID]
+func (t *UDPTransport) PeerAddr(peerID string) *net.UDPAddr {
+	t.peerMu.RLock()
+	defer t.peerMu.RUnlock()
+	addrs := t.peer(peerID).outbound
 	if len(addrs) == 0 {
 		return nil
 	}
@@ -606,14 +655,14 @@ func (t *Transport) PeerAddr(peerID string) *net.UDPAddr {
 // SetObservedPeerAddr stores a verified, short-lived inbound UDP path for a
 // peer. It does not change the inbound allowlist and is intended for NAT
 // mappings observed after upper-layer verification.
-func (t *Transport) SetObservedPeerAddr(peerID string, addr *net.UDPAddr, until time.Time, preferFirst bool) {
+func (t *UDPTransport) SetObservedPeerAddr(peerID string, addr *net.UDPAddr, until time.Time, preferFirst bool) {
 	t.SetObservedPeerPaths(peerID, []ObservedPath{{Addr: addr, Until: until}}, preferFirst)
 }
 
 // SetObservedPeerPaths stores verified short-lived inbound UDP paths for a
 // peer. The first path is preferred; later paths are grace fallbacks retained
 // across NAT rebinding or public-address changes.
-func (t *Transport) SetObservedPeerPaths(peerID string, paths []ObservedPath, preferFirst bool) {
+func (t *UDPTransport) SetObservedPeerPaths(peerID string, paths []ObservedPath, preferFirst bool) {
 	if t == nil || peerID == "" {
 		return
 	}
@@ -629,29 +678,28 @@ func (t *Transport) SetObservedPeerPaths(peerID string, paths []ObservedPath, pr
 	if len(filtered) == 0 {
 		return
 	}
-	t.observedMu.Lock()
-	if t.observedPaths == nil {
-		t.observedPaths = make(map[string]observedPath)
-	}
-	t.observedPaths[peerID] = observedPath{Paths: filtered, PreferFirst: preferFirst}
-	t.observedMu.Unlock()
+	t.peerMu.Lock()
+	t.ensurePeer(peerID).observed = observedPath{Paths: filtered, PreferFirst: preferFirst}
+	t.peerMu.Unlock()
 }
 
-func (t *Transport) RemoveObservedPeerAddr(peerID string) {
+func (t *UDPTransport) RemoveObservedPeerAddr(peerID string) {
 	if t == nil || peerID == "" {
 		return
 	}
-	t.observedMu.Lock()
-	delete(t.observedPaths, peerID)
-	t.observedMu.Unlock()
+	t.peerMu.Lock()
+	if peer := t.peer(peerID); peer != &emptyUDPPeer {
+		peer.observed = observedPath{}
+	}
+	t.peerMu.Unlock()
 }
 
-func (t *Transport) ObservedPeerAddr(peerID string) *net.UDPAddr {
+func (t *UDPTransport) ObservedPeerAddr(peerID string) *net.UDPAddr {
 	if t == nil || peerID == "" {
 		return nil
 	}
-	t.observedMu.RLock()
-	defer t.observedMu.RUnlock()
+	t.peerMu.RLock()
+	defer t.peerMu.RUnlock()
 	observed := t.activeObservedPath(peerID)
 	if len(observed.Paths) == 0 || observed.Paths[0].Addr == nil {
 		return nil
@@ -661,12 +709,12 @@ func (t *Transport) ObservedPeerAddr(peerID string) *net.UDPAddr {
 }
 
 // ObservedPeerAddrs returns the active observed paths for a peer in send order.
-func (t *Transport) ObservedPeerAddrs(peerID string) []*net.UDPAddr {
+func (t *UDPTransport) ObservedPeerAddrs(peerID string) []*net.UDPAddr {
 	if t == nil || peerID == "" {
 		return nil
 	}
-	t.observedMu.RLock()
-	defer t.observedMu.RUnlock()
+	t.peerMu.RLock()
+	defer t.peerMu.RUnlock()
 	observed := t.activeObservedPath(peerID)
 	out := make([]*net.UDPAddr, 0, len(observed.Paths))
 	for _, path := range observed.Paths {
@@ -675,8 +723,8 @@ func (t *Transport) ObservedPeerAddrs(peerID string) []*net.UDPAddr {
 	return out
 }
 
-func (t *Transport) activeObservedPath(peerID string) observedPath {
-	observed := t.observedPaths[peerID]
+func (t *UDPTransport) activeObservedPath(peerID string) observedPath {
+	observed := t.peer(peerID).observed
 	if len(observed.Paths) == 0 {
 		return observedPath{}
 	}
@@ -694,179 +742,117 @@ func (t *Transport) activeObservedPath(peerID string) observedPath {
 
 // AddKnownPeerID adds a peer ID to the inbound allowlist without
 // registering any outbound address. Used for zone-identity-based admission.
-func (t *Transport) AddKnownPeerID(peerID string) {
-	t.knownMu.Lock()
-	if t.knownPeers == nil {
-		t.knownPeers = make(map[string]struct{})
-	}
-	t.knownPeers[peerID] = struct{}{}
-	t.knownMu.Unlock()
+func (t *UDPTransport) AddKnownPeerID(peerID string) {
+	t.peerMu.Lock()
+	t.ensurePeer(peerID).known = true
+	t.peerMu.Unlock()
 }
 
-// AddPeer registers a peer in the inbound allowlist and adds an address
-// to its outbound address book. Duplicate addresses are ignored.
-func (t *Transport) AddPeer(peerID string, addr *net.UDPAddr) {
+// AddPeer registers a peer and adds a candidate if it is new.
+func (t *UDPTransport) AddPeer(peerID string, addr *net.UDPAddr) {
 	if addr == nil {
 		return
 	}
-	t.knownMu.Lock()
-	if t.knownPeers == nil {
-		t.knownPeers = make(map[string]struct{})
-	}
-	t.knownPeers[peerID] = struct{}{}
-	t.knownMu.Unlock()
-
-	t.outboundMu.Lock()
-	if t.outboundAddrs == nil {
-		t.outboundAddrs = make(map[string][]*net.UDPAddr)
-	}
-	for _, existing := range t.outboundAddrs[peerID] {
+	t.peerMu.Lock()
+	defer t.peerMu.Unlock()
+	peer := t.ensurePeer(peerID)
+	peer.known = true
+	for _, existing := range peer.outbound {
 		if existing.IP.Equal(addr.IP) && existing.Port == addr.Port {
-			t.outboundMu.Unlock()
 			return
 		}
 	}
 	copied := *addr
-	t.outboundAddrs[peerID] = append(t.outboundAddrs[peerID], &copied)
-	t.outboundMu.Unlock()
+	peer.outbound = append(peer.outbound, &copied)
 }
 
-// SetPeerAddrs replaces the entire outbound address list for a peer.
-func (t *Transport) SetPeerAddrs(peerID string, addrs []*net.UDPAddr) {
+func (t *UDPTransport) SetPeerAddrs(peerID string, addrs []*net.UDPAddr) {
 	if len(addrs) == 0 {
 		return
 	}
-	t.knownMu.Lock()
-	if t.knownPeers == nil {
-		t.knownPeers = make(map[string]struct{})
-	}
-	t.knownPeers[peerID] = struct{}{}
-	t.knownMu.Unlock()
-
-	filtered := make([]*net.UDPAddr, 0, len(addrs))
-	for _, a := range addrs {
-		if a != nil {
-			copied := *a
-			filtered = append(filtered, &copied)
+	t.peerMu.Lock()
+	defer t.peerMu.Unlock()
+	peer := t.ensurePeer(peerID)
+	peer.known = true
+	peer.outbound = nil
+	for _, addr := range addrs {
+		if addr != nil {
+			copied := *addr
+			peer.outbound = append(peer.outbound, &copied)
 		}
 	}
-	t.outboundMu.Lock()
-	if t.outboundAddrs == nil {
-		t.outboundAddrs = make(map[string][]*net.UDPAddr)
-	}
-	t.outboundAddrs[peerID] = filtered
-	t.outboundMu.Unlock()
 }
 
-// SetRememberedPeerAddr updates the last confirmed UDP candidate independently
-// of configured and signed addresses. A nil address removes the candidate.
-func (t *Transport) SetRememberedPeerAddr(peerID string, addr *net.UDPAddr) {
-	t.outboundMu.Lock()
-	defer t.outboundMu.Unlock()
-	if addr == nil {
-		delete(t.rememberedAddrs, peerID)
-		return
+func (t *UDPTransport) SetRememberedPeerAddr(peerID string, addr *net.UDPAddr) {
+	t.peerMu.Lock()
+	defer t.peerMu.Unlock()
+	if addr != nil {
+		t.ensurePeer(peerID).remembered = net.UDPAddrFromAddrPort(addr.AddrPort())
+	} else if peer := t.peer(peerID); peer != &emptyUDPPeer {
+		peer.remembered = nil
 	}
-	if t.rememberedAddrs == nil {
-		t.rememberedAddrs = make(map[string]*net.UDPAddr)
-	}
-	t.rememberedAddrs[peerID] = net.UDPAddrFromAddrPort(addr.AddrPort())
 }
 
-func (t *Transport) HasRememberedPeerAddr(peerID string) bool {
-	t.outboundMu.RLock()
-	defer t.outboundMu.RUnlock()
-	return t.rememberedAddrs[peerID] != nil
+func (t *UDPTransport) HasRememberedPeerAddr(peerID string) bool {
+	t.peerMu.RLock()
+	defer t.peerMu.RUnlock()
+	return t.peer(peerID).remembered != nil
 }
 
-// ReplaceDiscoveryAddrs publishes the current configured, signed and remembered candidates.
-func (t *Transport) ReplaceDiscoveryAddrs(outbound map[string][]*net.UDPAddr, remembered map[string]*net.UDPAddr) {
-	t.outboundMu.Lock()
-	defer t.outboundMu.Unlock()
-	t.outboundAddrs = make(map[string][]*net.UDPAddr, len(outbound))
+func (t *UDPTransport) ReplaceDiscoveryAddrs(outbound map[string][]*net.UDPAddr, remembered map[string]*net.UDPAddr) {
+	t.peerMu.Lock()
+	defer t.peerMu.Unlock()
+	if t.peers != nil {
+		for _, peer := range t.peers.UDPPeers() {
+			peer.outbound, peer.remembered = nil, nil
+		}
+	}
 	for id, addrs := range outbound {
-		t.outboundAddrs[id] = appendUDPAddrCopies(nil, addrs...)
+		t.ensurePeer(id).outbound = appendUDPAddrCopies(nil, addrs...)
 	}
-	t.rememberedAddrs = make(map[string]*net.UDPAddr, len(remembered))
 	for id, addr := range remembered {
-		t.rememberedAddrs[id] = net.UDPAddrFromAddrPort(addr.AddrPort())
+		t.ensurePeer(id).remembered = net.UDPAddrFromAddrPort(addr.AddrPort())
 	}
 }
 
-func (t *Transport) RemovePeer(peerID string) {
-	t.knownMu.Lock()
-	delete(t.knownPeers, peerID)
-	t.knownMu.Unlock()
-
-	t.outboundMu.Lock()
-	delete(t.outboundAddrs, peerID)
-	delete(t.rememberedAddrs, peerID)
-	t.outboundMu.Unlock()
-
-	t.observedMu.Lock()
-	delete(t.observedPaths, peerID)
-	t.observedMu.Unlock()
-
-	t.recentInboundMu.Lock()
-	delete(t.recentInbound, peerID)
-	t.recentInboundMu.Unlock()
-
-	t.addrStateMu.Lock()
-	delete(t.addrStates, peerID)
-	t.addrStateMu.Unlock()
-
-	t.lastSentMu.Lock()
-	delete(t.lastSentAddr, peerID)
-	t.lastSentMu.Unlock()
+func (t *UDPTransport) RemovePeer(peerID string) {
+	t.peerMu.Lock()
+	defer t.peerMu.Unlock()
+	if t.peers != nil {
+		t.peers.SetUDPPeer(peerID, nil)
+	}
 }
 
-func (t *Transport) activeRecentInboundPath(peerID string) *net.UDPAddr {
-	if t == nil || peerID == "" {
-		return nil
-	}
-	t.recentInboundMu.Lock()
-	defer t.recentInboundMu.Unlock()
-	path, ok := t.recentInbound[peerID]
-	if !ok || path.Addr == nil {
-		return nil
-	}
-	if !path.Until.IsZero() && !t.now().Before(path.Until) {
-		delete(t.recentInbound, peerID)
-		return nil
-	}
-	copied := *path.Addr
-	return &copied
-}
-
-// SetPeers initializes both the inbound allowlist and the outbound address
-// book from a single-address-per-peer map (used for bootstrap config).
-func (t *Transport) SetPeers(peers map[string]*net.UDPAddr) {
-	t.knownMu.Lock()
-	t.knownPeers = make(map[string]struct{}, len(peers))
-	for id := range peers {
-		t.knownPeers[id] = struct{}{}
-	}
-	t.knownMu.Unlock()
-
-	t.outboundMu.Lock()
-	t.outboundAddrs = make(map[string][]*net.UDPAddr, len(peers))
-	t.rememberedAddrs = nil
-	for id, addr := range peers {
-		if addr == nil {
-			continue
+// SetPeers initializes the allowlist and candidate addresses from bootstrap.
+func (t *UDPTransport) SetPeers(peers map[string]*net.UDPAddr) {
+	t.peerMu.Lock()
+	defer t.peerMu.Unlock()
+	if t.peers != nil {
+		for _, peer := range t.peers.UDPPeers() {
+			peer.known, peer.outbound, peer.remembered = false, nil, nil
 		}
-		copied := *addr
-		t.outboundAddrs[id] = []*net.UDPAddr{&copied}
 	}
-	t.outboundMu.Unlock()
+	for id, addr := range peers {
+		peer := t.ensurePeer(id)
+		peer.known = true
+		if addr != nil {
+			copied := *addr
+			peer.outbound = []*net.UDPAddr{&copied}
+		}
+	}
 }
 
-func (t *Transport) KnownPeerIDs() []string {
-	t.knownMu.RLock()
-	defer t.knownMu.RUnlock()
-	out := make([]string, 0, len(t.knownPeers))
-	for id := range t.knownPeers {
-		out = append(out, id)
+func (t *UDPTransport) KnownPeerIDs() []string {
+	t.peerMu.RLock()
+	defer t.peerMu.RUnlock()
+	if t.peers == nil {
+		return nil
+	}
+	var out []string
+	for id, peer := range t.peers.UDPPeers() {
+		if peer.known {
+			out = append(out, id)
+		}
 	}
 	sort.Strings(out)
 	return out
@@ -875,21 +861,21 @@ func (t *Transport) KnownPeerIDs() []string {
 // LastSendAddr returns the address that was most recently written
 // successfully for the peer. It is used by the upper layer to mark an address
 // as failing when no response is received.
-func (t *Transport) LastSendAddr(peerID string) *net.UDPAddr {
+func (t *UDPTransport) LastSendAddr(peerID string) *net.UDPAddr {
 	if t == nil || peerID == "" {
 		return nil
 	}
-	t.lastSentMu.RLock()
-	addrStr := t.lastSentAddr[peerID].last
-	t.lastSentMu.RUnlock()
+	t.peerMu.RLock()
+	addrStr := t.peer(peerID).sent.last
+	t.peerMu.RUnlock()
 	return sentUDPAddr(addrStr)
 }
 
 // LastPingAddr is the address actually used for the current summary probe.
-func (t *Transport) LastPingAddr(peerID string) *net.UDPAddr {
-	t.lastSentMu.RLock()
-	addrStr := t.lastSentAddr[peerID].ping
-	t.lastSentMu.RUnlock()
+func (t *UDPTransport) LastPingAddr(peerID string) *net.UDPAddr {
+	t.peerMu.RLock()
+	addrStr := t.peer(peerID).sent.ping
+	t.peerMu.RUnlock()
 	return sentUDPAddr(addrStr)
 }
 
@@ -904,23 +890,20 @@ func sentUDPAddr(addrStr string) *net.UDPAddr {
 	return net.UDPAddrFromAddrPort(addr)
 }
 
-func (t *Transport) now() time.Time {
+func (t *UDPTransport) now() time.Time {
 	if t != nil && t.clock != nil {
 		return t.clock()
 	}
 	return time.Now()
 }
 
-func (t *Transport) getAddrState(peerID, addr string) *addrState {
+func (t *UDPTransport) getAddrState(peerID, addr string) *addrState {
 	if t == nil {
 		return nil
 	}
-	t.addrStateMu.RLock()
-	defer t.addrStateMu.RUnlock()
-	if t.addrStates == nil {
-		return nil
-	}
-	state := t.addrStates[peerID][addr]
+	t.peerMu.RLock()
+	defer t.peerMu.RUnlock()
+	state := t.peer(peerID).addresses[addr]
 	if state == nil {
 		return nil
 	}
@@ -928,45 +911,37 @@ func (t *Transport) getAddrState(peerID, addr string) *addrState {
 	return &copyState
 }
 
-func (t *Transport) recordAddrAttempt(peerID, addr string) {
+func (peer *UDPPeer) address(addr string) *addrState {
+	if peer.addresses == nil {
+		peer.addresses = make(map[string]*addrState)
+	}
+	state := peer.addresses[addr]
+	if state == nil {
+		state = &addrState{}
+		peer.addresses[addr] = state
+	}
+	return state
+}
+
+func (t *UDPTransport) recordAddrAttempt(peerID, addr string) {
 	if t == nil || peerID == "" || addr == "" {
 		return
 	}
-	t.addrStateMu.Lock()
-	defer t.addrStateMu.Unlock()
-	if t.addrStates == nil {
-		t.addrStates = make(map[string]map[string]*addrState)
-	}
-	if t.addrStates[peerID] == nil {
-		t.addrStates[peerID] = make(map[string]*addrState)
-	}
-	state := t.addrStates[peerID][addr]
-	if state == nil {
-		state = &addrState{}
-		t.addrStates[peerID][addr] = state
-	}
+	t.peerMu.Lock()
+	defer t.peerMu.Unlock()
+	state := t.ensurePeer(peerID).address(addr)
 	state.LastAttempt = t.now()
 }
 
 // RecordAddrSuccess marks an address as recently reachable for a peer.
-func (t *Transport) RecordAddrSuccess(peerID string, addr *net.UDPAddr) {
+func (t *UDPTransport) RecordAddrSuccess(peerID string, addr *net.UDPAddr) {
 	if t == nil || peerID == "" || addr == nil {
 		return
 	}
 	addrStr := addr.String()
-	t.addrStateMu.Lock()
-	defer t.addrStateMu.Unlock()
-	if t.addrStates == nil {
-		t.addrStates = make(map[string]map[string]*addrState)
-	}
-	if t.addrStates[peerID] == nil {
-		t.addrStates[peerID] = make(map[string]*addrState)
-	}
-	state := t.addrStates[peerID][addrStr]
-	if state == nil {
-		state = &addrState{}
-		t.addrStates[peerID][addrStr] = state
-	}
+	t.peerMu.Lock()
+	defer t.peerMu.Unlock()
+	state := t.ensurePeer(peerID).address(addrStr)
 	now := t.now()
 	state.SuccessCount++
 	state.LastSuccess = now
@@ -976,24 +951,14 @@ func (t *Transport) RecordAddrSuccess(peerID string, addr *net.UDPAddr) {
 
 // RecordAddrFailure marks an address as failing for a peer. After repeated
 // failures the address enters a short backoff and is deprioritized by Send.
-func (t *Transport) RecordAddrFailure(peerID string, addr *net.UDPAddr) {
+func (t *UDPTransport) RecordAddrFailure(peerID string, addr *net.UDPAddr) {
 	if t == nil || peerID == "" || addr == nil {
 		return
 	}
 	addrStr := addr.String()
-	t.addrStateMu.Lock()
-	defer t.addrStateMu.Unlock()
-	if t.addrStates == nil {
-		t.addrStates = make(map[string]map[string]*addrState)
-	}
-	if t.addrStates[peerID] == nil {
-		t.addrStates[peerID] = make(map[string]*addrState)
-	}
-	state := t.addrStates[peerID][addrStr]
-	if state == nil {
-		state = &addrState{}
-		t.addrStates[peerID][addrStr] = state
-	}
+	t.peerMu.Lock()
+	defer t.peerMu.Unlock()
+	state := t.ensurePeer(peerID).address(addrStr)
 	now := t.now()
 	state.FailureCount++
 	state.LastFailure = now
@@ -1005,7 +970,7 @@ func (t *Transport) RecordAddrFailure(peerID string, addr *net.UDPAddr) {
 
 // AddrFailureCount returns the number of consecutive failures recorded for a
 // peer address.
-func (t *Transport) AddrFailureCount(peerID string, addr *net.UDPAddr) int {
+func (t *UDPTransport) AddrFailureCount(peerID string, addr *net.UDPAddr) int {
 	state := t.getAddrState(peerID, addrString(addr))
 	if state == nil {
 		return 0
@@ -1026,13 +991,13 @@ type AddrQuality struct {
 
 // PeerAddrStates returns a snapshot of all known address reachability states
 // for a peer. The map keys are the address strings returned by net.UDPAddr.String.
-func (t *Transport) PeerAddrStates(peerID string) map[string]AddrQuality {
+func (t *UDPTransport) PeerAddrStates(peerID string) map[string]AddrQuality {
 	if t == nil {
 		return nil
 	}
-	t.addrStateMu.RLock()
-	defer t.addrStateMu.RUnlock()
-	pm := t.addrStates[peerID]
+	t.peerMu.RLock()
+	defer t.peerMu.RUnlock()
+	pm := t.peer(peerID).addresses
 	if len(pm) == 0 {
 		return nil
 	}

@@ -13,22 +13,22 @@ import (
 	"github.com/HiggsNet/photon/pkg/core/zone"
 )
 
-func chunkSendFixture(t *testing.T, quota gossip.QuotaConfig) (*GossipDriver, *fakeClock, *gossip.Transport, *memoryGossipDatagram, []*gossip.ObjectChunk) {
+func chunkSendFixture(t *testing.T, quota gossip.QuotaConfig) (*GossipDriver, *fakeClock, *gossip.UDPTransport, *memoryGossipDatagram, []*gossip.ObjectChunk) {
 	t.Helper()
 	clock := newFakeClock(time.Unix(100, 0))
 	driver := NewGossipDriver(clock, 64, nil, GossipDriverConfig{PeerID: "local.catofes."})
 	t.Cleanup(driver.Stop)
 	datagram := &memoryGossipDatagram{}
 	addr := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 33435}
-	transport, err := gossip.NewTransport(gossip.Config{PeerID: "local.catofes.", KnownPeers: map[string]*net.UDPAddr{"peer": addr, "other": addr}, Clock: clock.Now, Quotas: gossip.NewPeerQuotas(quota)}, datagram)
+	transport, err := gossip.NewUDPTransport(gossip.UDPConfig{PeerID: "local.catofes.", KnownPeers: map[string]*net.UDPAddr{"peer": addr, "other": addr}, Clock: clock.Now, Quotas: gossip.NewPeerQuotas(quota)}, datagram)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := driver.BindGossipTransport(transport); err != nil {
+	if err := driver.BindUDP(transport); err != nil {
 		t.Fatal(err)
 	}
 	snapshot := &corestate.ZoneSnapshot{Zone: "node.catofes.", Authority: &zone.ZoneAuthority{Zone: "node.catofes.", Epoch: 1, Threshold: 1}, Records: map[string]*zone.Record{"large": {Zone: "node.catofes.", Key: "large", Value: bytes.Repeat([]byte("x"), 128<<10)}}}
-	chunks, err := driver.buildGossipSnapshotChunks("peer", snapshot, gossip.DefaultDatagramBudget, clock.Now())
+	chunks, err := driver.chunks.buildSnapshotChunks("peer", snapshot, gossip.DefaultDatagramBudget, clock.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,15 +51,15 @@ func TestGossipChunkSendLargeObjectSurvivesRepairCacheTTL(t *testing.T) {
 	snapshot := &corestate.ZoneSnapshot{Zone: "large.catofes.", Records: map[string]*zone.Record{
 		"large": {Zone: "large.catofes.", Key: "large", Value: bytes.Repeat([]byte("x"), 6<<20)},
 	}}
-	chunks, err := driver.buildGossipSnapshotChunks("peer", snapshot, gossip.DefaultDatagramBudget, clock.Now())
+	chunks, err := driver.chunks.buildSnapshotChunks("peer", snapshot, gossip.DefaultDatagramBudget, clock.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
 	started := clock.Now()
-	if err := driver.queueGossipChunkSend(t.Context(), "peer", chunks, gossipDriverSender{transport: transport}); err != nil {
+	if err := driver.chunks.queueSend(t.Context(), "peer", chunks, gossipDriverSender{transport: transport}); err != nil {
 		t.Fatal(err)
 	}
-	for steps := 0; len(driver.gossipChunkSends) > 0; steps++ {
+	for steps := 0; len(driver.chunks.sends) > 0; steps++ {
 		if steps > 1000 {
 			t.Fatal("large paced object did not finish")
 		}
@@ -76,21 +76,21 @@ func TestGossipChunkSendResumesAfterQuotaWithoutBlockingOtherPeers(t *testing.T)
 	driver, clock, transport, datagram, chunks := chunkSendFixture(t, gossip.QuotaConfig{ObjectRate: 16, ObjectBurst: 8})
 	reply := &net.UDPAddr{IP: net.ParseIP("198.51.100.2"), Port: 45678}
 	sender := gossipDriverSender{transport: transport, replyAddr: reply}
-	if err := driver.queueGossipChunkSend(context.Background(), "peer", chunks, sender); err != nil {
+	if err := driver.chunks.queueSend(context.Background(), "peer", chunks, sender); err != nil {
 		t.Fatal(err)
 	}
-	if datagram.writeCount() != 8 || len(driver.gossipChunkSends) != 1 {
-		t.Fatalf("initial burst writes=%d pending=%d", datagram.writeCount(), len(driver.gossipChunkSends))
+	if datagram.writeCount() != 8 || len(driver.chunks.sends) != 1 {
+		t.Fatalf("initial burst writes=%d pending=%d", datagram.writeCount(), len(driver.chunks.sends))
 	}
 	if err := transport.Send("other", &gossip.Message{Type: gossip.MessagePing, Ping: &gossip.Ping{}}); err != nil {
 		t.Fatalf("other peer blocked: %v", err)
 	}
-	for i := 0; len(driver.gossipChunkSends) > 0 && i < 200; i++ {
+	for i := 0; len(driver.chunks.sends) > 0 && i < 200; i++ {
 		if err := consumeChunkSendTimer(t, driver, clock, 500*time.Millisecond); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(driver.gossipChunkSends) != 0 {
+	if len(driver.chunks.sends) != 0 {
 		t.Fatal("paced send did not complete")
 	}
 	assembly := gossip.NewChunkAssemblyStore()
@@ -131,16 +131,16 @@ func TestGossipChunkSendResumesAfterQuotaWithoutBlockingOtherPeers(t *testing.T)
 		t.Fatalf("bounded NACK exhausted data quota: %v", err)
 	}
 	start := datagram.writeCount()
-	if err := driver.handleGossipObjectChunkNACK(context.Background(), &gossip.Message{PeerID: "peer", ObjectChunkNACK: nack}, sender); err != nil {
+	if _, err := driver.chunks.handleNACK(context.Background(), &gossip.Message{PeerID: "peer", ObjectChunkNACK: nack}, sender); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; len(driver.gossipChunkSends) > 0 && i < 200; i++ {
+	for i := 0; len(driver.chunks.sends) > 0 && i < 200; i++ {
 		if err := consumeChunkSendTimer(t, driver, clock, 500*time.Millisecond); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if datagram.writeCount()-start != 128 || len(driver.gossipChunkSends) != 0 {
-		t.Fatalf("repair incomplete: sent=%d pending=%d", datagram.writeCount()-start, len(driver.gossipChunkSends))
+	if datagram.writeCount()-start != 128 || len(driver.chunks.sends) != 0 {
+		t.Fatalf("repair incomplete: sent=%d pending=%d", datagram.writeCount()-start, len(driver.chunks.sends))
 	}
 	if err := consumeStaleSendTimer(driver, clock); err != nil {
 		t.Fatal(err)
@@ -150,14 +150,14 @@ func TestGossipChunkSendResumesAfterQuotaWithoutBlockingOtherPeers(t *testing.T)
 func TestGossipChunkRepairMergesWithPendingInitialSend(t *testing.T) {
 	driver, clock, transport, _, chunks := chunkSendFixture(t, gossip.QuotaConfig{ObjectRate: 16, ObjectBurst: 8})
 	sender := gossipDriverSender{transport: transport}
-	if err := driver.queueGossipChunkSend(context.Background(), "peer", chunks, sender); err != nil {
+	if err := driver.chunks.queueSend(context.Background(), "peer", chunks, sender); err != nil {
 		t.Fatal(err)
 	}
 	nack := &gossip.ObjectChunkNACK{TransferID: chunks[0].TransferID, Missing: []uint16{0, 8, 9}}
-	if err := driver.handleGossipObjectChunkNACK(context.Background(), &gossip.Message{PeerID: "peer", ObjectChunkNACK: nack}, sender); err != nil {
+	if _, err := driver.chunks.handleNACK(context.Background(), &gossip.Message{PeerID: "peer", ObjectChunkNACK: nack}, sender); err != nil {
 		t.Fatal(err)
 	}
-	for _, job := range driver.gossipChunkSends {
+	for _, job := range driver.chunks.sends {
 		if len(job.indexes) != len(chunks)-8+1 {
 			t.Fatalf("repair duplicated pending parts: %d", len(job.indexes))
 		}
@@ -172,25 +172,25 @@ func consumeStaleSendTimer(driver *GossipDriver, clock *fakeClock) error {
 
 func TestGossipChunkSendExpiresAndStops(t *testing.T) {
 	driver, clock, transport, datagram, chunks := chunkSendFixture(t, gossip.QuotaConfig{ByteRate: 1, ByteBurst: 1200})
-	if err := driver.queueGossipChunkSend(context.Background(), "peer", chunks, gossipDriverSender{transport: transport}); err != nil {
+	if err := driver.chunks.queueSend(context.Background(), "peer", chunks, gossipDriverSender{transport: transport}); err != nil {
 		t.Fatal(err)
 	}
 	writes := datagram.writeCount()
 	if err := consumeChunkSendTimer(t, driver, clock, transport.ChunkSendBudget(len(chunks))); err != nil {
 		t.Fatal(err)
 	}
-	if len(driver.gossipChunkSends) != 0 || datagram.writeCount() != writes {
+	if len(driver.chunks.sends) != 0 || datagram.writeCount() != writes {
 		t.Fatal("expired transfer resumed")
 	}
 	driver.Stop()
-	if err := driver.queueGossipChunkSend(context.Background(), "peer", chunks, gossipDriverSender{transport: transport}); !errors.Is(err, ErrGossipDriverStopped) {
+	if err := driver.chunks.queueSend(context.Background(), "peer", chunks, gossipDriverSender{transport: transport}); !errors.Is(err, ErrGossipDriverStopped) {
 		t.Fatalf("stopped driver: %v", err)
 	}
 }
 
 func TestGossipChunkSendRechecksPeerAndClearsPermanentFailure(t *testing.T) {
 	driver, clock, transport, _, chunks := chunkSendFixture(t, gossip.QuotaConfig{ObjectRate: 16, ObjectBurst: 8})
-	if err := driver.queueGossipChunkSend(context.Background(), "peer", chunks, gossipDriverSender{transport: transport, replyAddr: &net.UDPAddr{IP: net.ParseIP("198.51.100.2"), Port: 1234}}); err != nil {
+	if err := driver.chunks.queueSend(context.Background(), "peer", chunks, gossipDriverSender{transport: transport, replyAddr: &net.UDPAddr{IP: net.ParseIP("198.51.100.2"), Port: 1234}}); err != nil {
 		t.Fatal(err)
 	}
 	transport.SetPeers(nil)
@@ -199,17 +199,17 @@ func TestGossipChunkSendRechecksPeerAndClearsPermanentFailure(t *testing.T) {
 	if err := consumeChunkSendTimer(t, driver, clock, time.Second); err != nil || len(warnings) != 1 || !errors.Is(warnings[0].Err, gossip.ErrUnknownPeer) {
 		t.Fatalf("removed peer failure = %v, warnings = %#v", err, warnings)
 	}
-	if len(driver.gossipChunkSends) != 0 {
+	if len(driver.chunks.sends) != 0 {
 		t.Fatal("failed transfer retained")
 	}
-	if driver.gossipSentChunks.Chunk("peer", chunks[0].TransferID, 0, clock.Now()) != nil {
+	if driver.chunks.sent.Chunk("peer", chunks[0].TransferID, 0, clock.Now()) != nil {
 		t.Fatal("failed continuation retained its repair cache")
 	}
 }
 
 func TestGossipQuotaWarningIncludesDiagnosticsWithoutDebug(t *testing.T) {
 	driver, clock, paths := chunkLifecycleDriver(t, false)
-	transport, err := gossip.NewTransport(gossip.Config{
+	transport, err := gossip.NewUDPTransport(gossip.UDPConfig{
 		PeerID:     "sender.catofes.",
 		KnownPeers: map[string]*net.UDPAddr{"peer": {IP: net.IPv4(127, 0, 0, 1), Port: 33435}},
 		Quotas:     gossip.NewPeerQuotas(gossip.QuotaConfig{ByteBurst: 1}),
@@ -217,7 +217,7 @@ func TestGossipQuotaWarningIncludesDiagnosticsWithoutDebug(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := driver.BindGossipTransport(transport); err != nil {
+	if err := driver.BindUDP(transport); err != nil {
 		t.Fatal(err)
 	}
 	var logs []capturedGossipLog

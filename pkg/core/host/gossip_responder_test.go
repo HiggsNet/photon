@@ -42,7 +42,7 @@ func TestGossipObjectProjectionsPreserveWireResponses(t *testing.T) {
 			{Type: "unsupported", Zone: path},
 		}
 		for _, request := range requests {
-			got := driver.GossipObjectPullResponse(request, now)
+			got := driver.pulls().serveRequest(request, false, now)
 			want := gossip.BuildObjectPullResponse(fullNetworkObjectSource{network: store.ReadView().State.Network}, request, now)
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("revoked=%v request=%+v: response=%+v, full-read=%+v", revoked, request, got, want)

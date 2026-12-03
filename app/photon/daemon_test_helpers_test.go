@@ -91,13 +91,13 @@ func newTestDaemonFromOwners(
 	if config != nil && config.PeerID != "" {
 		localPeerID = config.PeerID
 	}
-	transport, err := gossip.NewTransport(gossip.Config{
+	transport, err := gossip.NewUDPTransport(gossip.UDPConfig{
 		PeerID: localPeerID, KnownPeers: known, MaxMessageBytes: gossip.DefaultDatagramBudget,
 	}, &testGossipDatagram{addr: &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 33434}})
 	if err != nil {
 		panic(err)
 	}
-	if err := service.gossipDriver.BindGossipTransport(transport); err != nil {
+	if err := service.gossipDriver.BindUDP(transport); err != nil {
 		panic(err)
 	}
 	dryRun := &ipsec.DryRunDriver{}

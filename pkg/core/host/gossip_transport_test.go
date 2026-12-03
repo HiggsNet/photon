@@ -59,18 +59,18 @@ func appendUDPAddrCopy(addr *net.UDPAddr) *net.UDPAddr {
 	return &copy
 }
 
-func bindMemoryGossipTransport(t *testing.T, driver *GossipDriver, peerIDs ...string) (*gossip.Transport, *memoryGossipDatagram) {
+func bindMemoryGossipTransport(t *testing.T, driver *GossipDriver, peerIDs ...string) (*gossip.UDPTransport, *memoryGossipDatagram) {
 	t.Helper()
 	datagram := &memoryGossipDatagram{addr: &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 33434}}
 	known := make(map[string]*net.UDPAddr, len(peerIDs))
 	for _, peerID := range peerIDs {
 		known[peerID] = &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 33435}
 	}
-	transport, err := gossip.NewTransport(gossip.Config{PeerID: "local.catofes.", KnownPeers: known}, datagram)
+	transport, err := gossip.NewUDPTransport(gossip.UDPConfig{PeerID: "local.catofes.", KnownPeers: known}, datagram)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := driver.BindGossipTransport(transport); err != nil {
+	if err := driver.BindUDP(transport); err != nil {
 		t.Fatal(err)
 	}
 	return transport, datagram
@@ -102,5 +102,40 @@ func TestGossipDriverRepliesToUnverifiedPeerAtInboundAddress(t *testing.T) {
 	}
 	if reply.Type != gossip.MessagePong || reply.Pong == nil {
 		t.Fatalf("reply = %#v, want pong", reply)
+	}
+}
+
+func TestTransportKeepsUDPAndTCPInOnePeer(t *testing.T) {
+	driver := NewGossipDriver(nil, 0, nil, GossipDriverConfig{})
+	t.Cleanup(driver.Stop)
+	transport := driver.Transport()
+
+	const id = "peer."
+	remote := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 33434}
+	oldUDP := &gossip.UDPTransport{}
+	oldUDP.AddPeer(id, remote)
+	if err := driver.BindUDP(oldUDP); err != nil {
+		t.Fatal(err)
+	}
+	tcp := &tcpPeer{}
+	transport.peers.setTCP(id, tcp)
+	transport.peers.recordTCPAddress(id, remote.String(), time.Now(), true)
+
+	peer := transport.peers.peers[id]
+	if peer == nil || peer.udp == nil || peer.tcp.connections != tcp || len(peer.tcp.addresses) != 1 {
+		t.Fatal("UDP, TCP connection state and TCP address health must share the peer entry")
+	}
+
+	newUDP := &gossip.UDPTransport{}
+	if err := driver.BindUDP(newUDP); err != nil {
+		t.Fatal(err)
+	}
+	if newUDP.PeerAddr(id) != nil || oldUDP.PeerAddr(id) == nil || transport.peers.tcpPeer(id) != tcp {
+		t.Fatal("replacing UDP must detach its old address book and retain TCP")
+	}
+	newUDP.AddPeer(id, remote)
+	newUDP.RemovePeer(id)
+	if transport.peers.UDPPeer(id) != nil || transport.peers.tcpPeer(id) != tcp {
+		t.Fatal("removing UDP must leave the TCP path intact")
 	}
 }

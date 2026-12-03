@@ -31,9 +31,18 @@ func (driver *GossipDriver) handleGossipMessage(ctx context.Context, message *go
 	case gossip.MessageFetchCatalogPage:
 		driver.respondGossipCatalogPage(ctx, message, sender, budget)
 	case gossip.MessageFetchZone:
-		return nil, driver.respondGossipFetchZone(ctx, peerID, message.FetchZone, sender, budget)
+		if message.FetchZone == nil || driver.gossipState == nil {
+			return nil, nil
+		}
+		now := driver.schedulerForRead().clock.Now()
+		driver.observeReadOnlyResponder(peerID, "chunk_fallback", message.FetchZone.Zone, now)
+		count, err := driver.chunks.serveZone(ctx, peerID, message.FetchZone, sender, budget)
+		if count > 0 {
+			driver.observeChunkFallback(peerID, count, now)
+		}
+		return nil, err
 	case gossip.MessageCatalogPage:
-		if round := driver.objectPullRounds[peerID]; round != nil && round.catalog != nil {
+		if round := driver.pulls().round(peerID); round != nil && round.catalog != nil {
 			return nil, nil
 		}
 		if message.CatalogPage != nil && driver.Gossip.Session(peerID) != nil {
@@ -45,7 +54,7 @@ func (driver *GossipDriver) handleGossipMessage(ctx context.Context, message *go
 			return nil, nil
 		}
 		now := driver.schedulerForRead().clock.Now()
-		event, err := driver.HandleGossipObjectChunk(message, now)
+		event, err := driver.chunks.handleChunk(message, now)
 		if event == nil {
 			return nil, err
 		}
@@ -54,7 +63,12 @@ func (driver *GossipDriver) handleGossipMessage(ctx context.Context, message *go
 		}
 		return []gossip.SyncEvent{event}, err
 	case gossip.MessageObjectChunkNACK:
-		return nil, driver.handleGossipObjectChunkNACK(ctx, message, sender)
+		if message.ObjectChunkNACK == nil {
+			return nil, nil
+		}
+		count, err := driver.chunks.handleNACK(ctx, message, sender)
+		driver.observeChunkRepair(peerID, count == 0, count, driver.schedulerForRead().clock.Now())
+		return nil, err
 	}
 	return nil, nil
 }

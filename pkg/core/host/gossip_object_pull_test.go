@@ -28,14 +28,14 @@ func TestGossipObjectPullWorkersUpdateRuntimeObservability(t *testing.T) {
 	driver := NewGossipDriver(newFakeClock(now), 4, nil, GossipDriverConfig{})
 	defer driver.Stop()
 	client := &memoryObjectPullClient{response: &gossip.ObjectPullResponse{OK: true, Snapshot: &corestate.ZoneSnapshot{Zone: "a.catofes."}}}
-	executor := NewGossipObjectPullExecutor(GossipObjectPullExecutorConfig{
+	executor := NewObjectPullDriver(TCPClientConfig{
 		Client: client,
 		Now:    func() time.Time { return now },
 		Discovery: func(string) GossipDiscoveryInput {
 			return GossipDiscoveryInput{Network: zone.NewNetworkState(), Bootstrap: map[string]*net.UDPAddr{"peer-a": {IP: net.ParseIP("127.0.0.1"), Port: 1}}}
 		},
 	})
-	if err := driver.StartGossipObjectPullWorkers(t.Context(), executor, 1, 1); err != nil {
+	if err := driver.StartTCP(t.Context(), TCPConfig{ObjectPull: executor, Workers: 1, QueueSize: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if err := driver.submitGossipObjectPull(driver.Gossip.NewSession("peer-a"), gossip.StartObjectPullAction{PeerID: "peer-a", Zone: "a.catofes."}); err != nil {
@@ -55,7 +55,7 @@ func TestGossipObjectPullWorkersUpdateRuntimeObservability(t *testing.T) {
 func TestGossipObjectPullWorkersProvideBoundedBackpressureAndStop(t *testing.T) {
 	driver := NewGossipDriver(nil, 4, nil, GossipDriverConfig{})
 	client := &blockingObjectPullClient{entered: make(chan struct{}, 1)}
-	executor := NewGossipObjectPullExecutor(GossipObjectPullExecutorConfig{
+	executor := NewObjectPullDriver(TCPClientConfig{
 		Client: client,
 		Discovery: func(string) GossipDiscoveryInput {
 			return GossipDiscoveryInput{
@@ -67,7 +67,7 @@ func TestGossipObjectPullWorkersProvideBoundedBackpressureAndStop(t *testing.T) 
 			}
 		},
 	})
-	if err := driver.StartGossipObjectPullWorkers(t.Context(), executor, 1, 1); err != nil {
+	if err := driver.StartTCP(t.Context(), TCPConfig{ObjectPull: executor, Workers: 1, QueueSize: 1}); err != nil {
 		t.Fatal(err)
 	}
 	first := gossip.StartObjectPullAction{PeerID: "peer-a", Zone: "a.catofes."}
@@ -98,13 +98,13 @@ func TestGossipObjectPullWorkerPreservesReachabilityClassification(t *testing.T)
 			}
 			driver := NewGossipDriver(nil, 4, nil, GossipDriverConfig{})
 			t.Cleanup(driver.Stop)
-			executor := NewGossipObjectPullExecutor(GossipObjectPullExecutorConfig{
+			executor := NewObjectPullDriver(TCPClientConfig{
 				Client: &memoryObjectPullClient{err: pullErr},
 				Discovery: func(string) GossipDiscoveryInput {
 					return GossipDiscoveryInput{Network: zone.NewNetworkState(), Bootstrap: map[string]*net.UDPAddr{"peer": {IP: net.ParseIP("127.0.0.1"), Port: 1}}}
 				},
 			})
-			if err := driver.StartGossipObjectPullWorkers(t.Context(), executor, 1, 1); err != nil {
+			if err := driver.StartTCP(t.Context(), TCPConfig{ObjectPull: executor, Workers: 1, QueueSize: 1}); err != nil {
 				t.Fatal(err)
 			}
 			if err := driver.submitGossipObjectPull(driver.Gossip.NewSession("peer"), gossip.StartObjectPullAction{PeerID: "peer", Zone: "node.catofes."}); err != nil {

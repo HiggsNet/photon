@@ -14,7 +14,7 @@ const GossipChunkSendNamespace = "gossip_chunk_send"
 const gossipChunkSendBatch = 16
 
 // Only the host event consumer advances a send. Stop may discard the map under
-// driver.mu; it never edits a cursor already held by the consumer.
+// transfer.mu; it never edits a cursor already held by the consumer.
 type gossipChunkSend struct {
 	sender     GossipSender
 	transferID []byte
@@ -26,33 +26,33 @@ func gossipChunkSendTimerID(peerID string, transferID []byte) TimerID {
 	return TimerID{Namespace: GossipChunkSendNamespace, Owner: peerID, Key: hex.EncodeToString(transferID)}
 }
 
-func (driver *GossipDriver) queueGossipChunkSend(ctx context.Context, peerID string, chunks []*gossip.ObjectChunk, sender GossipSender) error {
+func (transfer *ChunkTransferDriver) queueSend(ctx context.Context, peerID string, chunks []*gossip.ObjectChunk, sender GossipSender) error {
 	if len(chunks) == 0 {
 		return nil
 	}
 	id := gossipChunkSendTimerID(peerID, chunks[0].TransferID)
 	budget := gossip.ChunkTransferTTL
-	if transport := driver.gossipTransportForRead(); transport != nil {
+	if transport := transfer.transport.UDP(); transport != nil {
 		budget = transport.ChunkSendBudget(len(chunks))
 	}
-	driver.mu.Lock()
-	if driver.stopped {
-		driver.mu.Unlock()
-		driver.gossipSentChunks.Drop(peerID, chunks[0].TransferID)
+	transfer.mu.Lock()
+	if transfer.stopped {
+		transfer.mu.Unlock()
+		transfer.sent.Drop(peerID, chunks[0].TransferID)
 		return ErrGossipDriverStopped
 	}
-	job := driver.gossipChunkSends[id]
+	job := transfer.sends[id]
 	if job == nil {
-		now := driver.scheduler.clock.Now()
+		now := transfer.scheduler().clock.Now()
 		expires := now.Add(budget)
-		if !driver.gossipSentChunks.Activate(peerID, chunks[0].TransferID, now, expires) {
-			driver.mu.Unlock()
+		if !transfer.sent.Activate(peerID, chunks[0].TransferID, now, expires) {
+			transfer.mu.Unlock()
 			return nil
 		}
 		job = &gossipChunkSend{sender: sender, transferID: append([]byte(nil), chunks[0].TransferID...), expires: expires}
-		driver.gossipChunkSends[id] = job
+		transfer.sends[id] = job
 	}
-	driver.mu.Unlock()
+	transfer.mu.Unlock()
 	// A repair may overlap a paced initial transfer. Merge indexes instead of
 	// retaining duplicate payloads or repeatedly sending already queued parts.
 	queued := make(map[uint16]bool, len(job.indexes)+len(chunks))
@@ -65,35 +65,35 @@ func (driver *GossipDriver) queueGossipChunkSend(ctx context.Context, peerID str
 			queued[chunk.Index] = true
 		}
 	}
-	return driver.flushGossipChunkSend(ctx, id)
+	return transfer.flushSend(ctx, id)
 }
 
-func (driver *GossipDriver) flushGossipChunkSend(ctx context.Context, id TimerID) error {
-	driver.mu.RLock()
-	job := driver.gossipChunkSends[id]
-	driver.mu.RUnlock()
+func (transfer *ChunkTransferDriver) flushSend(ctx context.Context, id TimerID) error {
+	transfer.mu.RLock()
+	job := transfer.sends[id]
+	transfer.mu.RUnlock()
 	if job == nil {
 		return nil
 	}
 	finish := func(retainRepair bool) {
-		driver.mu.Lock()
-		delete(driver.gossipChunkSends, id)
-		driver.mu.Unlock()
-		driver.schedulerForRead().Cancel(id)
+		transfer.mu.Lock()
+		delete(transfer.sends, id)
+		transfer.mu.Unlock()
+		transfer.scheduler().Cancel(id)
 		if retainRepair {
-			driver.gossipSentChunks.Sent(id.Owner, job.transferID, driver.schedulerForRead().clock.Now())
+			transfer.sent.Sent(id.Owner, job.transferID, transfer.scheduler().clock.Now())
 		} else {
-			driver.gossipSentChunks.Drop(id.Owner, job.transferID)
+			transfer.sent.Drop(id.Owner, job.transferID)
 		}
 	}
-	now := driver.schedulerForRead().clock.Now()
-	if !now.Before(job.expires) || driver.gossipPeerRevoked(id.Owner, now) {
+	now := transfer.scheduler().clock.Now()
+	if !now.Before(job.expires) || transfer.revoked(id.Owner, now) {
 		finish(false)
 		return nil
 	}
 	delay := time.Millisecond
 	for sent := 0; sent < gossipChunkSendBatch && len(job.indexes) > 0; sent++ {
-		chunk := driver.gossipSentChunks.Chunk(id.Owner, job.transferID, job.indexes[0], now)
+		chunk := transfer.sent.Chunk(id.Owner, job.transferID, job.indexes[0], now)
 		if chunk == nil {
 			finish(false)
 			return nil
@@ -122,11 +122,11 @@ func (driver *GossipDriver) flushGossipChunkSend(ctx context.Context, id TimerID
 		finish(true)
 		return nil
 	}
-	deadline := driver.schedulerForRead().clock.Now().Add(delay)
+	deadline := transfer.scheduler().clock.Now().Add(delay)
 	if deadline.After(job.expires) {
 		deadline = job.expires
 	}
-	_, err := driver.schedulerForRead().Schedule(id, deadline)
+	_, err := transfer.scheduler().Schedule(id, deadline)
 	if err != nil {
 		finish(false)
 	}

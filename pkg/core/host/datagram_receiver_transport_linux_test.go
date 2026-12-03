@@ -14,7 +14,7 @@ func TestGossipDriverDatagramReceiverAcceptsGossipTransport(t *testing.T) {
 	if err != nil {
 		t.Skipf("UDP sockets are unavailable: %v", err)
 	}
-	transportA, err := gossip.NewTransport(gossip.Config{PeerID: "test-a"}, datagramA)
+	transportA, err := gossip.NewUDPTransport(gossip.UDPConfig{PeerID: "test-a"}, datagramA)
 	if err != nil {
 		t.Fatalf("NewTransport(A): %v", err)
 	}
@@ -23,7 +23,7 @@ func TestGossipDriverDatagramReceiverAcceptsGossipTransport(t *testing.T) {
 	if err != nil {
 		t.Skipf("UDP sockets are unavailable: %v", err)
 	}
-	transportB, err := gossip.NewTransport(gossip.Config{PeerID: "test-b"}, datagramB)
+	transportB, err := gossip.NewUDPTransport(gossip.UDPConfig{PeerID: "test-b"}, datagramB)
 	if err != nil {
 		t.Fatalf("NewTransport(B): %v", err)
 	}
@@ -31,8 +31,8 @@ func TestGossipDriverDatagramReceiverAcceptsGossipTransport(t *testing.T) {
 	transportA.AddPeer("test-b", transportB.LocalAddr())
 	transportB.AddPeer("test-a", transportA.LocalAddr())
 	driver := host.NewGossipDriver(host.NewClock(nil), host.DefaultEventBuffer, nil, host.GossipDriverConfig{})
-	if err := driver.StartGossipTransport(t.Context(), transportB, nil); err != nil {
-		t.Fatalf("StartGossipTransport: %v", err)
+	if err := driver.StartUDP(t.Context(), transportB, nil); err != nil {
+		t.Fatalf("StartUDP: %v", err)
 	}
 	defer driver.Stop()
 	if err := transportA.Send("test-b", &gossip.Message{Type: gossip.MessagePing, Ping: &gossip.Ping{}}); err != nil {

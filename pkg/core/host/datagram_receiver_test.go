@@ -57,8 +57,8 @@ func (datagramTimeoutError) Temporary() bool { return true }
 func TestGossipDriverGossipDatagramReceiverForwardsPackets(t *testing.T) {
 	driver := NewGossipDriver(NewClock(nil), DefaultEventBuffer, nil, GossipDriverConfig{})
 	receiver := newFakeDatagramReceiver()
-	if err := driver.startGossipDatagramReceiver(t.Context(), receiver, nil); err != nil {
-		t.Fatalf("startGossipDatagramReceiver: %v", err)
+	if err := driver.startDatagramReceiver(t.Context(), receiver, nil); err != nil {
+		t.Fatalf("startDatagramReceiver: %v", err)
 	}
 	defer driver.Stop()
 	want := &gossip.Packet{Message: &gossip.Message{Type: gossip.MessagePing}}
@@ -79,8 +79,8 @@ func TestGossipDriverGossipDatagramReceiverReportsErrorAndContinues(t *testing.T
 	driver := NewGossipDriver(NewClock(nil), DefaultEventBuffer, nil, GossipDriverConfig{})
 	receiver := newFakeDatagramReceiver()
 	warnings := make(chan error, 1)
-	if err := driver.startGossipDatagramReceiver(t.Context(), receiver, func(err error) { warnings <- err }); err != nil {
-		t.Fatalf("startGossipDatagramReceiver: %v", err)
+	if err := driver.startDatagramReceiver(t.Context(), receiver, func(err error) { warnings <- err }); err != nil {
+		t.Fatalf("startDatagramReceiver: %v", err)
 	}
 	defer driver.Stop()
 	wantErr := errors.New("receive failed")
@@ -111,8 +111,8 @@ func TestGossipDriverStopClosesGossipDatagramReceiver(t *testing.T) {
 	driver := NewGossipDriver(NewClock(nil), DefaultEventBuffer, nil, GossipDriverConfig{})
 	receiver := newFakeDatagramReceiver()
 	var warnings atomic.Int32
-	if err := driver.startGossipDatagramReceiver(context.Background(), receiver, func(error) { warnings.Add(1) }); err != nil {
-		t.Fatalf("startGossipDatagramReceiver: %v", err)
+	if err := driver.startDatagramReceiver(context.Background(), receiver, func(error) { warnings.Add(1) }); err != nil {
+		t.Fatalf("startDatagramReceiver: %v", err)
 	}
 	receiver.results <- datagramReceiveResult{err: datagramTimeoutError{}}
 	driver.Stop()
@@ -129,8 +129,8 @@ func TestGossipDriverGossipDatagramReceiverContextCancellationClosesReceiver(t *
 	driver := NewGossipDriver(NewClock(nil), DefaultEventBuffer, nil, GossipDriverConfig{})
 	receiver := newFakeDatagramReceiver()
 	ctx, cancel := context.WithCancel(context.Background())
-	if err := driver.startGossipDatagramReceiver(ctx, receiver, nil); err != nil {
-		t.Fatalf("startGossipDatagramReceiver: %v", err)
+	if err := driver.startDatagramReceiver(ctx, receiver, nil); err != nil {
+		t.Fatalf("startDatagramReceiver: %v", err)
 	}
 	cancel()
 	select {
@@ -147,14 +147,14 @@ func TestGossipDriverGossipDatagramReceiverContextCancellationClosesReceiver(t *
 func TestGossipDriverGossipDatagramReceiverRejectsNilAndSecondStart(t *testing.T) {
 	driver := NewGossipDriver(NewClock(nil), DefaultEventBuffer, nil, GossipDriverConfig{})
 	defer driver.Stop()
-	if err := driver.startGossipDatagramReceiver(t.Context(), nil, nil); !errors.Is(err, ErrDatagramReceiverRequired) {
+	if err := driver.startDatagramReceiver(t.Context(), nil, nil); !errors.Is(err, ErrDatagramReceiverRequired) {
 		t.Fatalf("nil receiver error = %v, want %v", err, ErrDatagramReceiverRequired)
 	}
 	receiver := newFakeDatagramReceiver()
-	if err := driver.startGossipDatagramReceiver(t.Context(), receiver, nil); err != nil {
+	if err := driver.startDatagramReceiver(t.Context(), receiver, nil); err != nil {
 		t.Fatalf("first start: %v", err)
 	}
-	if err := driver.startGossipDatagramReceiver(t.Context(), newFakeDatagramReceiver(), nil); !errors.Is(err, ErrDatagramReceiverStarted) {
+	if err := driver.startDatagramReceiver(t.Context(), newFakeDatagramReceiver(), nil); !errors.Is(err, ErrDatagramReceiverStarted) {
 		t.Fatalf("second start error = %v, want %v", err, ErrDatagramReceiverStarted)
 	}
 }

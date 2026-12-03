@@ -29,7 +29,7 @@ var (
 
 const tcpObjectPullLegacyRetry = 5 * time.Minute
 
-type GossipObjectPullDial func(context.Context, string) (net.Conn, error)
+type TCPDial func(context.Context, string) (net.Conn, error)
 
 type GossipTCPPath struct {
 	State         string `json:"state"`
@@ -47,76 +47,144 @@ type GossipTCPPeer struct {
 	Protocol string        `json:"protocol"`
 }
 
-type tcpObjectPullPeer struct {
-	outbound, inbound *tcpObjectPullSession
+type tcpPeer struct {
+	outbound, inbound *tcpSession
 	status            GossipTCPPath
 	outboundError     error
 	wake              chan struct{}
 	lastSeen          time.Time
 }
 
-type tcpObjectPullPool struct {
-	ctx         context.Context
-	cancel      context.CancelFunc
-	driver      *GossipDriver
+// TCPConfig supplies the platform TCP I/O and outbound pull driver.
+// A nil listener allows outbound-only operation. A nil dialer selects short TCP.
+// A nil object-pull driver allows serving requests without outbound workers.
+type TCPConfig struct {
+	Listener           net.Listener
+	Dial               TCPDial
+	ObjectPull         *ObjectPullDriver
+	Workers            int
+	QueueSize          int
+	MaxConnections     int
+	ConnectionDeadline time.Duration
+}
+
+type tcpTransport struct {
+	ctx       context.Context
+	cancel    context.CancelFunc
+	state     GossipStateStore
+	now       func() time.Time
+	discovery func(string) GossipDiscoveryInput
+	log       func(slog.Level, string, string, string, error, map[string]any)
+	respond   func(*gossip.ObjectPullRequest, bool, time.Time) *gossip.ObjectPullResponse
+	listener  net.Listener
+	short     *tcpClient
+	wg        sync.WaitGroup
+
 	certificate tls.Certificate
 	local       string
 	key         ed25519.PublicKey
-	dial        GossipObjectPullDial
+	dial        TCPDial
 	handshakes  chan struct{}
 	responses   chan struct{}
 	quotas      *gossip.PeerQuotas
-	addresses   *GossipObjectPullExecutor // Shares the legacy TCP address ranking.
-	mu          sync.Mutex
-	peers       map[string]*tcpObjectPullPeer
-	wg          sync.WaitGroup
-	revision    corestate.VerifiedRevision
+
+	mu        sync.Mutex
+	peers     *peerTable
+	peerCount int
+	revision  corestate.VerifiedRevision
 }
 
-// StartPersistentObjectPull starts the TCP transport before the shared listener.
-func (driver *GossipDriver) StartPersistentObjectPull(ctx context.Context, dial GossipObjectPullDial, executor *GossipObjectPullExecutor) error {
+// StartTCP starts the shared TCP listener and outbound workers. On success,
+// the driver owns the supplied listener and closes it when stopped.
+func (driver *GossipDriver) StartTCP(ctx context.Context, config TCPConfig) error {
 	if driver == nil {
 		return ErrGossipDriverStopped
+	}
+	if config.Dial != nil && config.ObjectPull == nil {
+		return ErrObjectPullDriverRequired
+	}
+	if config.Listener == nil && config.ObjectPull == nil {
+		return ErrGossipObjectPullListenerRequired
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	config := driver.GossipConfig()
-	if driver.gossipState == nil {
+	ctx, cancel := context.WithCancel(ctx)
+	tcp := &tcpTransport{
+		ctx: ctx, cancel: cancel, state: driver.gossipState, listener: config.Listener, peers: &driver.transport.peers,
+		now:       func() time.Time { return driver.schedulerForRead().clock.Now() },
+		discovery: driver.GossipPeerDiscoveryInput, log: driver.logGossip,
+	}
+	if err := tcp.configurePersistentConnections(config.Dial, driver.GossipConfig().PeerID); err != nil {
+		cancel()
+		return err
+	}
+
+	driver.mu.Lock()
+	if driver.stopped {
+		driver.mu.Unlock()
+		cancel()
+		return ErrGossipDriverStopped
+	}
+	driver.transport.mu.Lock()
+	if driver.transport.tcp != nil {
+		driver.transport.mu.Unlock()
+		driver.mu.Unlock()
+		cancel()
+		return ErrGossipTCPAlreadyStarted
+	}
+	driver.transport.tcp = tcp
+	if pulls := config.ObjectPull; pulls != nil {
+		driver.configureObjectPull(pulls)
+		tcp.short = newTCPClient(pulls.transport.short.config, &driver.transport.peers)
+		driver.transport.short = tcp.short
+		pulls.start(ctx, &driver.transport, driver.completions, config.Workers, config.QueueSize)
+		driver.objectPull = pulls
+	}
+	tcp.respond = driver.objectPull.serveRequest
+	tcp.start(config)
+	driver.transport.mu.Unlock()
+	driver.mu.Unlock()
+
+	if tcp.dial != nil {
+		now := driver.schedulerForRead().clock.Now()
+		tcp.discoverPeers(driver.gossipDiscoveryInput("", true), now)
+	}
+	return nil
+}
+
+func (p *tcpTransport) configurePersistentConnections(dial TCPDial, peerID string) error {
+	if dial == nil || p.state == nil {
 		return nil
 	}
-	view := driver.gossipState.ReadView()
+	view := p.state.ReadView()
 	// Legacy local names without their own Zone keys can keep using v1.
-	if view.State == nil || string(view.State.ManagedZone) != config.PeerID || len(view.State.IdentityPrivateKey) != ed25519.PrivateKeySize {
+	if view.State == nil || string(view.State.ManagedZone) != peerID || len(view.State.IdentityPrivateKey) != ed25519.PrivateKeySize {
 		return nil
-	}
-	if dial == nil || executor == nil {
-		return errors.New("persistent Gossip object pull requires a dialer and object-pull executor")
 	}
 	key := view.State.IdentityPrivateKey
-	cert, err := makeGossipTCPCertificate(config.PeerID, key, time.Now())
+	cert, err := makeGossipTCPCertificate(peerID, key, time.Now())
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	pool := &tcpObjectPullPool{
-		ctx: ctx, cancel: cancel, driver: driver, certificate: cert, local: config.PeerID, key: key.Public().(ed25519.PublicKey),
-		dial: dial, addresses: executor, handshakes: make(chan struct{}, DefaultGossipObjectPullServerConnections),
-		responses: make(chan struct{}, DefaultGossipObjectPullServerConnections),
-		quotas:    gossip.NewPeerQuotas(gossip.QuotaConfig{ObjectRate: 16, ObjectBurst: 16}),
-		peers:     make(map[string]*tcpObjectPullPeer),
-	}
-	driver.mu.Lock()
-	if driver.stopped || driver.tcpObjectPull != nil {
-		driver.mu.Unlock()
-		cancel()
-		return errors.New("persistent Gossip object pull is stopped or already started")
-	}
-	driver.tcpObjectPull = pool
-	driver.mu.Unlock()
-	now := driver.schedulerForRead().clock.Now()
-	pool.discoverPeers(driver.gossipDiscoveryInput("", true), now)
+	p.local, p.key, p.certificate = peerID, key.Public().(ed25519.PublicKey), cert
+	p.dial = dial
+	p.handshakes = make(chan struct{}, DefaultGossipObjectPullServerConnections)
+	p.responses = make(chan struct{}, DefaultGossipObjectPullServerConnections)
+	p.quotas = gossip.NewPeerQuotas(gossip.QuotaConfig{ObjectRate: 16, ObjectBurst: 16})
 	return nil
+}
+
+func (p *tcpTransport) start(config TCPConfig) {
+	if p.listener != nil {
+		if config.MaxConnections <= 0 {
+			config.MaxConnections = DefaultGossipObjectPullServerConnections
+		}
+		if config.ConnectionDeadline <= 0 {
+			config.ConnectionDeadline = DefaultGossipObjectPullConnectionDeadline
+		}
+		p.wg.Go(func() { p.serve(config.MaxConnections, config.ConnectionDeadline) })
+	}
 }
 
 func makeGossipTCPCertificate(peer string, private ed25519.PrivateKey, now time.Time) (tls.Certificate, error) {
@@ -126,15 +194,9 @@ func makeGossipTCPCertificate(peer string, private ed25519.PrivateKey, now time.
 	return tls.Certificate{Certificate: [][]byte{encoded}, PrivateKey: private}, err
 }
 
-func (driver *GossipDriver) persistentObjectPull() *tcpObjectPullPool {
-	driver.mu.RLock()
-	defer driver.mu.RUnlock()
-	return driver.tcpObjectPull
-}
-
-func (p *tcpObjectPullPool) authorize(peer string, public ed25519.PublicKey) error {
-	now := p.driver.schedulerForRead().clock.Now()
-	view := p.driver.gossipState.ReadPeerAuthorization(peer)
+func (p *tcpTransport) authorize(peer string, public ed25519.PublicKey) error {
+	now := p.now()
+	view := p.state.ReadPeerAuthorization(peer)
 	path := zone.ZonePath(peer)
 	if view == nil || view.Network == nil || view.Network.IsZoneRevoked(path, now) {
 		return fmt.Errorf("%w: Zone %s is unknown or revoked", errTCPObjectPullAuthentication, path)
@@ -161,7 +223,7 @@ func (p *tcpObjectPullPool) authorize(peer string, public ed25519.PublicKey) err
 	return fmt.Errorf("%w: %s key is not currently authorized", errTCPObjectPullAuthentication, path)
 }
 
-func (p *tcpObjectPullPool) secure(ctx context.Context, conn net.Conn, expected string) (*tls.Conn, string, error) {
+func (p *tcpTransport) secure(ctx context.Context, conn net.Conn, expected string) (*tls.Conn, string, error) {
 	var peer string
 	config := &tls.Config{
 		MinVersion: tls.VersionTLS13, NextProtos: []string{gossip.ObjectPullCatalogALPN, gossip.ObjectPullALPN},
@@ -195,7 +257,7 @@ func (p *tcpObjectPullPool) secure(ctx context.Context, conn net.Conn, expected 
 	return secure, peer, nil
 }
 
-func (p *tcpObjectPullPool) connect(ctx context.Context, peer, addr string) (*tcpObjectPullSession, error) {
+func (p *tcpTransport) connect(ctx context.Context, peer, addr string) (*tcpSession, error) {
 	conn, err := p.dial(ctx, addr)
 	if err != nil {
 		return nil, err
@@ -223,10 +285,10 @@ func (p *tcpObjectPullPool) connect(ctx context.Context, peer, addr string) (*tc
 		return nil, err
 	}
 	_ = secure.SetDeadline(time.Time{})
-	return newTCPObjectPullSession(secure, peer), nil
+	return newTCPSession(secure, peer), nil
 }
 
-func (p *tcpObjectPullPool) accept(ctx context.Context, conn net.Conn, handshakeDeadline time.Time, claimedPeer string) {
+func (p *tcpTransport) accept(ctx context.Context, conn net.Conn, handshakeDeadline time.Time, claimedPeer string) {
 	select {
 	case p.handshakes <- struct{}{}:
 	case <-ctx.Done():
@@ -248,21 +310,21 @@ func (p *tcpObjectPullPool) accept(ctx context.Context, conn net.Conn, handshake
 	cancel()
 	<-p.handshakes
 	if err != nil {
-		p.driver.logGossip(slog.LevelDebug, "tcp_inbound_rejected", peer, "object_pull", err, nil)
+		p.log(slog.LevelDebug, "tcp_inbound_rejected", peer, "object_pull", err, nil)
 		return
 	}
 	_ = secure.SetDeadline(time.Time{})
 	if peer != claimedPeer {
-		p.driver.logGossip(slog.LevelDebug, "tcp_inbound_rejected", peer, "object_pull", errTCPObjectPullAuthentication, nil)
+		p.log(slog.LevelDebug, "tcp_inbound_rejected", peer, "object_pull", errTCPObjectPullAuthentication, nil)
 		return
 	}
 	p.discover(peer)
-	p.run(newTCPObjectPullSession(secure, peer), false)
+	p.run(newTCPSession(secure, peer), false)
 }
 
-func (p *tcpObjectPullPool) run(session *tcpObjectPullSession, outbound bool) {
+func (p *tcpTransport) run(session *tcpSession, outbound bool) {
 	p.mu.Lock()
-	peer := p.peers[session.peer]
+	peer := p.peers.tcpPeer(session.peer)
 	if peer == nil {
 		p.mu.Unlock()
 		session.close(ErrGossipObjectPullQueueFull)
@@ -289,21 +351,7 @@ func (p *tcpObjectPullPool) run(session *tcpObjectPullSession, outbound bool) {
 		if err := p.quotas.Allow(session.peer, 0, 1, time.Now()); err != nil {
 			return &gossip.ObjectPullResponse{Error: err.Error()}
 		}
-		if request.Type == gossip.ObjectPullCatalogPage && session.protocol == gossip.ObjectPullCatalogALPN {
-			budget := p.driver.GossipConfig().MaxDatagramBytes
-			if transport := p.driver.Transport(); transport != nil {
-				budget = transport.MaxMessageBytes()
-			}
-			page, err := p.driver.buildGossipCatalogPage(request.Cursor, budget)
-			if err != nil {
-				return &gossip.ObjectPullResponse{Error: err.Error()}
-			}
-			if page == nil {
-				return &gossip.ObjectPullResponse{Error: "catalog unavailable"}
-			}
-			return &gossip.ObjectPullResponse{OK: true, CatalogPage: page}
-		}
-		return p.driver.GossipObjectPullResponse(request, p.driver.schedulerForRead().clock.Now())
+		return p.respond(request, session.protocol == gossip.ObjectPullCatalogALPN, p.now())
 	})
 	p.mu.Lock()
 	if *slot == session {
@@ -312,13 +360,14 @@ func (p *tcpObjectPullPool) run(session *tcpObjectPullSession, outbound bool) {
 	p.mu.Unlock()
 }
 
-func (p *tcpObjectPullPool) maintain(id string, peer *tcpObjectPullPeer) {
+func (p *tcpTransport) maintain(id string, peer *tcpPeer) {
 	backoff := time.Second
 	for p.ctx.Err() == nil {
 		p.mu.Lock()
 		expired := peer.inbound == nil && time.Since(peer.lastSeen) > 10*time.Minute
 		if expired {
-			delete(p.peers, id)
+			p.peers.setTCP(id, nil)
+			p.peerCount--
 		}
 		p.mu.Unlock()
 		if expired {
@@ -327,7 +376,7 @@ func (p *tcpObjectPullPool) maintain(id string, peer *tcpObjectPullPeer) {
 		status := "reconnecting"
 		var err error
 		switch {
-		case p.driver.gossipPeerRevoked(id, p.driver.schedulerForRead().clock.Now()):
+		case p.state.IsZoneRevoked(zone.ZonePath(id), p.now()):
 			status = "peer_revoked"
 			err = zone.ErrZoneRevoked
 		case p.authorize(p.local, p.key) != nil:
@@ -336,7 +385,7 @@ func (p *tcpObjectPullPool) maintain(id string, peer *tcpObjectPullPeer) {
 			p.mu.Lock()
 			peer.status = GossipTCPPath{State: "dialing"}
 			p.mu.Unlock()
-			var session *tcpObjectPullSession
+			var session *tcpSession
 			session, err = p.dialPeer(id)
 			if session != nil {
 				p.run(session, true)
@@ -370,9 +419,9 @@ func (p *tcpObjectPullPool) maintain(id string, peer *tcpObjectPullPeer) {
 	}
 }
 
-func (p *tcpObjectPullPool) dialPeer(peer string) (*tcpObjectPullSession, error) {
-	now := p.driver.schedulerForRead().clock.Now()
-	addresses := p.addresses.orderAddresses(peer, ResolveGossipObjectPullAddresses(p.driver.GossipPeerDiscoveryInput(peer), peer, now), now)
+func (p *tcpTransport) dialPeer(peer string) (*tcpSession, error) {
+	now := p.now()
+	addresses := p.short.orderAddresses(peer, ResolveGossipObjectPullAddresses(p.discovery(peer), peer, now), now)
 	if len(addresses) == 0 {
 		return nil, fmt.Errorf("%w: no TCP dial address for %s", errTCPObjectPullDisconnected, peer)
 	}
@@ -382,32 +431,32 @@ func (p *tcpObjectPullPool) dialPeer(peer string) (*tcpObjectPullSession, error)
 	for i, addr := range addresses {
 		deadline, _ := ctx.Deadline()
 		attempt, stop := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(addresses)-i))
-		var session *tcpObjectPullSession
+		var session *tcpSession
 		session, err = p.connect(attempt, peer, addr)
 		stop()
 		if session != nil {
-			p.addresses.recordAddress(peer, addr, true)
+			p.short.recordAddress(peer, addr, true)
 			return session, nil
 		}
 		if errors.Is(err, errTCPObjectPullAuthentication) || errors.Is(err, errTCPObjectPullLegacy) {
 			return nil, err
 		}
-		p.addresses.recordAddress(peer, addr, false)
+		p.short.recordAddress(peer, addr, false)
 	}
 	return nil, err
 }
 
-func (p *tcpObjectPullPool) exchange(ctx context.Context, peerID string, request *gossip.ObjectPullRequest, requestBytes int) (response *gossip.ObjectPullResponse, address, transport string, err error) {
+func (p *tcpTransport) exchangeLong(ctx context.Context, peerID string, request *gossip.ObjectPullRequest, requestBytes int) (response *gossip.ObjectPullResponse, address, transport string, err error) {
 	if p == nil {
 		return
 	}
 	p.mu.Lock()
-	peer := p.peers[peerID]
+	peer := p.peers.tcpPeer(peerID)
 	if peer == nil {
 		p.mu.Unlock()
 		return
 	}
-	sessions := [2]*tcpObjectPullSession{peer.outbound, peer.inbound}
+	sessions := [2]*tcpSession{peer.outbound, peer.inbound}
 	last := peer.outboundError
 	p.mu.Unlock()
 	for i, session := range sessions {
@@ -421,7 +470,7 @@ func (p *tcpObjectPullPool) exchange(ctx context.Context, peerID string, request
 			session.close(err)
 			return
 		}
-		if err = p.addresses.allowQuota(peerID, int64(requestBytes), time.Now()); err != nil {
+		if err = p.short.allowQuota(peerID, int64(requestBytes), time.Now()); err != nil {
 			return
 		}
 		response, err = session.exchange(ctx, request)
@@ -429,22 +478,24 @@ func (p *tcpObjectPullPool) exchange(ctx context.Context, peerID string, request
 			return
 		}
 	}
-	if (errors.Is(last, errTCPObjectPullAuthentication) || errors.Is(last, zone.ErrZoneRevoked)) && sessions == [2]*tcpObjectPullSession{} {
+	if (errors.Is(last, errTCPObjectPullAuthentication) || errors.Is(last, zone.ErrZoneRevoked)) && sessions == [2]*tcpSession{} {
 		return nil, "", "tcp-long-outbound", last
 	}
 	return nil, "", "", nil // Network path unavailable; use the compatible transport.
 }
 
-func (p *tcpObjectPullPool) discoverPeers(input GossipDiscoveryInput, now time.Time) {
+func (p *tcpTransport) discoverPeers(input GossipDiscoveryInput, now time.Time) {
+	if p.dial == nil {
+		return
+	}
 	for _, id := range GossipOutboundPeers(input, now) {
 		p.discover(id)
 	}
 }
 
 // discover registers a dial candidate or an authenticated inbound peer.
-
-func (p *tcpObjectPullPool) discover(id string) {
-	if id == p.local || !zone.ZonePath(id).Valid() {
+func (p *tcpTransport) discover(id string) {
+	if p.dial == nil || id == p.local || !zone.ZonePath(id).Valid() {
 		return
 	}
 	p.mu.Lock()
@@ -453,31 +504,40 @@ func (p *tcpObjectPullPool) discover(id string) {
 		return
 	}
 	now := time.Now()
-	if peer := p.peers[id]; peer != nil {
+	if peer := p.peers.tcpPeer(id); peer != nil {
 		peer.lastSeen = now
 		return
 	}
-	if len(p.peers) >= 64 {
+	if p.peerCount >= 64 {
 		return
 	}
-	peer := &tcpObjectPullPeer{wake: make(chan struct{}, 1), lastSeen: now}
-	p.peers[id] = peer
+	peer := &tcpPeer{wake: make(chan struct{}, 1), lastSeen: now}
+	p.peers.setTCP(id, peer)
+	p.peerCount++
 	p.wg.Go(func() { p.maintain(id, peer) })
 }
 
-func (p *tcpObjectPullPool) stop() {
+func (p *tcpTransport) stop() {
+	if p == nil {
+		return
+	}
+	// Serialize cancellation with the discovery path that starts peer workers.
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.cancel()
+	p.mu.Unlock()
+	p.wg.Wait()
 }
 
-func (p *tcpObjectPullPool) refresh(revision corestate.VerifiedRevision, revoked map[zone.ZonePath]bool) {
+func (p *tcpTransport) refresh(revision corestate.VerifiedRevision, revoked map[zone.ZonePath]bool) {
+	if p.dial == nil {
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	changed := revision != p.revision
 	p.revision = revision
 	localRevoked := revoked[zone.ZonePath(p.local)]
-	for id, peer := range p.peers {
+	for id, peer := range p.peers.tcpPeers() {
 		if localRevoked || revoked[zone.ZonePath(id)] {
 			peer.closeRevoked()
 			continue
@@ -492,20 +552,20 @@ func (p *tcpObjectPullPool) refresh(revision corestate.VerifiedRevision, revoked
 	}
 }
 
-func (p *tcpObjectPullPool) revoke(peerID string) {
+func (p *tcpTransport) revoke(peerID string) {
 	if p == nil {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if peer := p.peers[peerID]; peer != nil {
+	if peer := p.peers.tcpPeer(peerID); peer != nil {
 		peer.closeRevoked()
 	}
 }
 
-// The pool mutex protects the directional slots.
-func (peer *tcpObjectPullPeer) closeRevoked() {
-	for _, session := range []*tcpObjectPullSession{peer.outbound, peer.inbound} {
+// The TCP driver mutex protects the directional slots.
+func (peer *tcpPeer) closeRevoked() {
+	for _, session := range []*tcpSession{peer.outbound, peer.inbound} {
 		if session != nil {
 			session.close(zone.ErrZoneRevoked)
 		}
@@ -513,13 +573,16 @@ func (peer *tcpObjectPullPeer) closeRevoked() {
 }
 
 func (driver *GossipDriver) GossipTCPPeers() map[string]GossipTCPPeer {
-	pool := driver.persistentObjectPull()
-	if pool == nil {
+	return driver.transport.tcpForRead().peerStatus()
+}
+
+func (p *tcpTransport) peerStatus() map[string]GossipTCPPeer {
+	if p == nil || p.dial == nil {
 		return nil
 	}
-	pool.mu.Lock()
-	defer pool.mu.Unlock()
-	path := func(session *tcpObjectPullSession, status GossipTCPPath) GossipTCPPath {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	path := func(session *tcpSession, status GossipTCPPath) GossipTCPPath {
 		if session == nil {
 			if status.State == "" {
 				status.State = "disconnected"
@@ -529,8 +592,8 @@ func (driver *GossipDriver) GossipTCPPeers() map[string]GossipTCPPeer {
 		return GossipTCPPath{State: "connected", Protocol: session.protocol, Local: session.conn.LocalAddr().String(),
 			Remote: session.conn.RemoteAddr().String(), SinceUnix: session.connected.Unix()}
 	}
-	result := make(map[string]GossipTCPPeer, len(pool.peers))
-	for id, peer := range pool.peers {
+	result := make(map[string]GossipTCPPeer, p.peerCount)
+	for id, peer := range p.peers.tcpPeers() {
 		result[id] = GossipTCPPeer{path(peer.outbound, peer.status), path(peer.inbound, GossipTCPPath{}), gossip.ObjectPullALPN}
 	}
 	return result

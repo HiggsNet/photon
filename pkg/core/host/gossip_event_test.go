@@ -176,7 +176,7 @@ func TestGossipDriverRoundTimeoutDropsOnlyItsPeerChunkAssemblies(t *testing.T) {
 	_, _ = session.OnEvent(&gossip.SyncTimerEvent{PeerID: "peer-a"}, time.Now())
 	id := []byte("0123456789abcdef")
 	first := &gossip.ObjectChunk{TransferID: id, Object: gossip.ObjectPullZone, Zone: "catofes.", ObjectHash: make([]byte, 32), Index: 0, Total: 2, Data: []byte("first")}
-	if _, complete, err := driver.AddGossipObjectChunk("peer-a", first, time.Now()); err != nil || complete {
+	if _, complete, err := driver.chunks.addChunk("peer-a", first, time.Now()); err != nil || complete {
 		t.Fatalf("first chunk: complete=%t err=%v", complete, err)
 	}
 	controller := &memoryGossipController{}
@@ -184,7 +184,7 @@ func TestGossipDriverRoundTimeoutDropsOnlyItsPeerChunkAssemblies(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := &gossip.ObjectChunk{TransferID: id, Object: gossip.ObjectPullZone, Zone: "catofes.", ObjectHash: make([]byte, 32), Index: 1, Total: 2, Data: []byte("second")}
-	if _, complete, err := driver.AddGossipObjectChunk("peer-a", second, time.Now()); err != nil || complete {
+	if _, complete, err := driver.chunks.addChunk("peer-a", second, time.Now()); err != nil || complete {
 		t.Fatalf("chunk after timeout: complete=%t err=%v", complete, err)
 	}
 }
@@ -365,10 +365,10 @@ func TestGossipDriverRetriesLostChunkRepairThroughCommonEventBridge(t *testing.T
 	driver.Gossip.NewSession("peer-a")
 	id := []byte("0123456789abcdef")
 	chunk := &gossip.ObjectChunk{TransferID: id, Object: gossip.ObjectPullZone, Zone: "catofes.", ObjectHash: make([]byte, 32), Index: 0, Total: 2, Data: []byte("partial")}
-	if _, complete, err := driver.AddGossipObjectChunk("peer-a", chunk, clock.Now()); err != nil || complete {
+	if _, complete, err := driver.chunks.addChunk("peer-a", chunk, clock.Now()); err != nil || complete {
 		t.Fatalf("add chunk: complete=%t err=%v", complete, err)
 	}
-	if err := driver.ScheduleGossipChunkRepair("peer-a", chunk.TransferID); err != nil {
+	if err := driver.chunks.scheduleRepair("peer-a", chunk.TransferID); err != nil {
 		t.Fatal(err)
 	}
 	controller := &memoryGossipController{}
@@ -386,7 +386,7 @@ func TestGossipDriverRetriesLostChunkRepairThroughCommonEventBridge(t *testing.T
 			t.Fatalf("lost NACK was not retried: %v", controller.trace)
 		}
 	}
-	if _, ok := driver.gossipChunks.RepairDeadline("peer-a", id); ok {
+	if _, ok := driver.chunks.assemblies.RepairDeadline("peer-a", id); ok {
 		t.Fatal("exhausted repair kept scheduling requests")
 	}
 }
@@ -467,8 +467,8 @@ func TestGossipHostRejectsRevokedPeerBeforeDiscoveryRefresh(t *testing.T) {
 	store := corestate.NewStore(verified, nil, nil)
 	driver := NewGossipDriver(clock, 4, store, GossipDriverConfig{PeerID: "local."})
 	t.Cleanup(driver.Stop)
-	transport, datagram := bindMemoryGossipTransport(t, driver, peer.String())
-	if err := driver.RefreshGossipDiscovery(now, transport); err != nil {
+	_, datagram := bindMemoryGossipTransport(t, driver, peer.String())
+	if err := driver.RefreshGossipDiscovery(now); err != nil {
 		t.Fatal(err)
 	}
 	if err := driver.StartGossipSession(peer.String(), "test"); err != nil {
@@ -498,7 +498,7 @@ func TestGossipHostRejectsRevokedPeerBeforeDiscoveryRefresh(t *testing.T) {
 func TestGossipDriverPeriodicSyncRequiresTransport(t *testing.T) {
 	driver := NewGossipDriver(newFakeClock(time.Unix(100, 0)), 4, &memoryGossipStateStore{views: []corestate.View{loadedGossipState()}}, GossipDriverConfig{})
 	defer driver.Stop()
-	if _, err := driver.SyncGossipPeers(context.Background(), time.Unix(100, 0), true); !errors.Is(err, ErrGossipTransportRequired) {
+	if _, err := driver.SyncGossipPeers(context.Background(), time.Unix(100, 0), true); !errors.Is(err, ErrUDPTransportRequired) {
 		t.Fatalf("error = %v", err)
 	}
 }
@@ -536,7 +536,7 @@ func TestGossipTCPCatalogRetriesOnlyTheCurrentPageOverUDP(t *testing.T) {
 	_, datagram := bindMemoryGossipTransport(t, driver, peerID)
 	session := driver.Gossip.NewSession(peerID)
 	session.State = gossip.SyncSessionCatalogDiffing
-	page := &gossipTCPCatalogRequest{outbound: gossip.OutboundMessage{
+	page := &catalogPullRequest{outbound: gossip.OutboundMessage{
 		PeerID: peerID,
 		Message: &gossip.Message{Type: gossip.MessageFetchCatalogPage, FetchCatalogPage: &gossip.FetchCatalogPage{
 			Cursor: "2",
@@ -544,10 +544,10 @@ func TestGossipTCPCatalogRetriesOnlyTheCurrentPageOverUDP(t *testing.T) {
 	}}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	round := &gossipObjectPullRound{session: session, ctx: ctx, cancel: cancel, catalog: page}
-	driver.objectPullRounds = map[string]*gossipObjectPullRound{peerID: round}
+	round := &objectPullRound{session: session, ctx: ctx, cancel: cancel, catalog: page}
+	driver.objectPull = &ObjectPullDriver{rounds: map[string]*objectPullRound{peerID: round}}
 
-	stale := &gossipTCPCatalogRequest{}
+	stale := &catalogPullRequest{}
 	if _, err := driver.HandleGossipHostEvent(ctx, GossipEvent{pullRound: round, tcpCatalog: stale}, now); err != nil {
 		t.Fatal(err)
 	}

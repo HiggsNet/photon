@@ -86,12 +86,12 @@ func TestDaemonEventLoopSyncSession(t *testing.T) {
 		t.Fatalf("put record on B: %v", err)
 	}
 
-	transportA, err := listenTestGossipTransport(configA.ListenAddr, gossip.Config{PeerID: configA.PeerID})
+	transportA, err := listenTestGossipTransport(configA.ListenAddr, gossip.UDPConfig{PeerID: configA.PeerID})
 	if err != nil {
 		t.Fatalf("Listen(A): %v", err)
 	}
 	defer transportA.Close()
-	transportB, err := listenTestGossipTransport(configB.ListenAddr, gossip.Config{PeerID: configB.PeerID})
+	transportB, err := listenTestGossipTransport(configB.ListenAddr, gossip.UDPConfig{PeerID: configB.PeerID})
 	if err != nil {
 		t.Fatalf("Listen(B): %v", err)
 	}
@@ -142,19 +142,13 @@ func TestDaemonEventLoopSyncSession(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := startObjectPullServer(ctx, serviceA); err != nil {
-		t.Fatalf("startObjectPullServer(A): %v", err)
+	if err := startGossipTCP(ctx, serviceA); err != nil {
+		t.Fatalf("startGossipTCP(A): %v", err)
 	}
-	if err := startObjectPullServer(ctx, serviceB); err != nil {
-		t.Fatalf("startObjectPullServer(B): %v", err)
-	}
-	if err := serviceA.gossipDriver.StartGossipObjectPullWorkers(ctx, serviceA.objectPullExecutor, 0, 0); err != nil {
-		t.Fatal(err)
+	if err := startGossipTCP(ctx, serviceB); err != nil {
+		t.Fatalf("startGossipTCP(B): %v", err)
 	}
 	defer serviceA.gossipDriver.Stop()
-	if err := serviceB.gossipDriver.StartGossipObjectPullWorkers(ctx, serviceB.objectPullExecutor, 0, 0); err != nil {
-		t.Fatal(err)
-	}
 	defer serviceB.gossipDriver.Stop()
 	if err := serviceA.handleSyncTimerEvent(ctx, true); err != nil {
 		t.Fatalf("handleSyncTimerEvent(A): %v", err)
@@ -164,7 +158,7 @@ func TestDaemonEventLoopSyncSession(t *testing.T) {
 	}
 
 	for {
-		if err := pumpEventLoopSync(ctx, []*Daemon{serviceA, serviceB}, []*gossip.Transport{transportA, transportB}); err != nil {
+		if err := pumpEventLoopSync(ctx, []*Daemon{serviceA, serviceB}, []*gossip.UDPTransport{transportA, transportB}); err != nil {
 			t.Fatalf("pump event loop: %v", err)
 		}
 		a := serviceA.gossipDriver.Gossip.Session(configB.PeerID)

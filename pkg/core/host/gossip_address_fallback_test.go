@@ -25,7 +25,7 @@ func (d *failingAddressDatagram) WriteDatagram(payload []byte, addr *net.UDPAddr
 func TestGossipUDPImmediateFailureFallsBackAndRemembersAddress(t *testing.T) {
 	d := &failingAddressDatagram{}
 	var events []gossip.Event
-	transport, err := gossip.NewTransport(gossip.Config{PeerID: "local", Log: func(e gossip.Event) { events = append(events, e) }}, d)
+	transport, err := gossip.NewUDPTransport(gossip.UDPConfig{PeerID: "local", Log: func(e gossip.Event) { events = append(events, e) }}, d)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,9 +98,9 @@ func TestGossipTCPFallsBackAndRemembersReachability(t *testing.T) {
 		}
 		return &gossip.ObjectPullResponse{OK: true, Snapshot: &corestate.ZoneSnapshot{Zone: req.Zone}}, nil
 	}}
-	executor := NewGossipObjectPullExecutor(GossipObjectPullExecutorConfig{Client: client, Discovery: func(string) GossipDiscoveryInput { return input }, Now: func() time.Time { return now }})
+	executor := NewObjectPullDriver(TCPClientConfig{Client: client, Discovery: func(string) GossipDiscoveryInput { return input }, Now: func() time.Time { return now }})
 	for range 2 {
-		result := executor.PullGossipObject(t.Context(), gossip.StartObjectPullAction{PeerID: "peer.catofes.", Zone: "peer.catofes."})
+		result := executor.PullObject(t.Context(), gossip.StartObjectPullAction{PeerID: "peer.catofes.", Zone: "peer.catofes."})
 		if result.Err != nil || result.Addr != "192.0.2.1:33434" || result.Snapshot == nil || result.Unreachable {
 			t.Fatalf("pull result = %#v", result)
 		}
@@ -110,10 +110,10 @@ func TestGossipTCPFallsBackAndRemembersReachability(t *testing.T) {
 		t.Fatalf("TCP attempts = %v, want %v", client.attempts, want)
 	}
 	// Idle history expires, allowing the discovery order to be tried again.
-	now = now.Add(objectPullAddressTTL + time.Second)
-	addresses := executor.orderAddresses("peer.catofes.", ResolveGossipObjectPullAddresses(input, "peer.catofes.", now), now)
-	if len(executor.addrs) != 0 || addresses[0] != "[2001:db8::1]:33434" {
-		t.Fatalf("expired history = %v, addresses = %v", executor.addrs, addresses)
+	now = now.Add(tcpAddressTTL + time.Second)
+	addresses := executor.transport.short.orderAddresses("peer.catofes.", ResolveGossipObjectPullAddresses(input, "peer.catofes.", now), now)
+	if len(executor.transport.peers.peers) != 0 || addresses[0] != "[2001:db8::1]:33434" {
+		t.Fatalf("expired history = %v, addresses = %v", executor.transport.peers.peers, addresses)
 	}
 }
 
@@ -126,10 +126,10 @@ func TestGossipTCPTimeoutReservesBudgetForFallback(t *testing.T) {
 		}
 		return &gossip.ObjectPullResponse{OK: true, Snapshot: &corestate.ZoneSnapshot{Zone: req.Zone}}, ctx.Err()
 	}}
-	executor := NewGossipObjectPullExecutor(GossipObjectPullExecutorConfig{Client: client, Discovery: func(string) GossipDiscoveryInput { return input }})
+	executor := NewObjectPullDriver(TCPClientConfig{Client: client, Discovery: func(string) GossipDiscoveryInput { return input }})
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
-	result := executor.PullGossipObject(ctx, gossip.StartObjectPullAction{PeerID: "peer.catofes.", Zone: "peer.catofes."})
+	result := executor.PullObject(ctx, gossip.StartObjectPullAction{PeerID: "peer.catofes.", Zone: "peer.catofes."})
 	if result.Err != nil || len(client.attempts) != 2 || ctx.Err() != nil {
 		t.Fatalf("fallback result = %#v, attempts = %v, context = %v", result, client.attempts, ctx.Err())
 	}
@@ -142,7 +142,7 @@ func TestGossipTCPDoesNotRetryProtocolFailuresOrCancellation(t *testing.T) {
 			client := &addressFallbackClient{exchange: func(context.Context, string, *gossip.ObjectPullRequest) (*gossip.ObjectPullResponse, error) {
 				return &gossip.ObjectPullResponse{OK: mode != "rejected", Snapshot: &corestate.ZoneSnapshot{Zone: "other.catofes."}}, nil
 			}}
-			executor := NewGossipObjectPullExecutor(GossipObjectPullExecutorConfig{Client: client, Discovery: func(string) GossipDiscoveryInput { return input }})
+			executor := NewObjectPullDriver(TCPClientConfig{Client: client, Discovery: func(string) GossipDiscoveryInput { return input }})
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			wantAttempts := 1
@@ -150,7 +150,7 @@ func TestGossipTCPDoesNotRetryProtocolFailuresOrCancellation(t *testing.T) {
 				cancel()
 				wantAttempts = 0
 			}
-			result := executor.PullGossipObject(ctx, gossip.StartObjectPullAction{PeerID: "peer.catofes.", Zone: "peer.catofes."})
+			result := executor.PullObject(ctx, gossip.StartObjectPullAction{PeerID: "peer.catofes.", Zone: "peer.catofes."})
 			if result.Err == nil || len(client.attempts) != wantAttempts || result.Snapshot != nil {
 				t.Fatalf("result = %#v, attempts = %v", result, client.attempts)
 			}

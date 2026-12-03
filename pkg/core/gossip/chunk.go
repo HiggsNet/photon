@@ -382,6 +382,17 @@ func (c *SentChunkCache) Drop(peerID string, transferID []byte) {
 	c.removeLocked(sentTransferKey(peerID, transferID))
 }
 
+// DropPeer releases all cached payloads associated with a revoked peer.
+func (c *SentChunkCache) DropPeer(peerID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key, transfer := range c.entries {
+		if transfer.peerID == peerID {
+			c.removeLocked(key)
+		}
+	}
+}
+
 func (c *SentChunkCache) removeLocked(key string) {
 	if entry := c.entries[key]; entry != nil {
 		c.bytes -= entry.bytes

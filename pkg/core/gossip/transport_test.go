@@ -14,7 +14,7 @@ type testUDPDatagram struct {
 	conn *net.UDPConn
 }
 
-func listenTestTransport(listenAddr string, config Config) (*Transport, error) {
+func listenTestTransport(listenAddr string, config UDPConfig) (*UDPTransport, error) {
 	addr, err := net.ResolveUDPAddr("udp", listenAddr)
 	if err != nil {
 		return nil, err
@@ -23,7 +23,7 @@ func listenTestTransport(listenAddr string, config Config) (*Transport, error) {
 	if err != nil {
 		return nil, err
 	}
-	transport, err := NewTransport(config, &testUDPDatagram{conn: conn})
+	transport, err := NewUDPTransport(config, &testUDPDatagram{conn: conn})
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -53,16 +53,16 @@ func (io *testUDPDatagram) Close() error {
 }
 
 func TestNewTransportRequiresIdentityAndDatagramIO(t *testing.T) {
-	if _, err := NewTransport(Config{}, nil); err == nil || err.Error() != "local gossip peer id is empty" {
+	if _, err := NewUDPTransport(UDPConfig{}, nil); err == nil || err.Error() != "local gossip peer id is empty" {
 		t.Fatalf("empty peer error = %v", err)
 	}
-	if _, err := NewTransport(Config{PeerID: "node-a"}, nil); !errors.Is(err, ErrDatagramIORequired) {
+	if _, err := NewUDPTransport(UDPConfig{PeerID: "node-a"}, nil); !errors.Is(err, ErrDatagramIORequired) {
 		t.Fatalf("nil datagram error = %v, want %v", err, ErrDatagramIORequired)
 	}
 }
 
 func TestAddKnownPeerID(t *testing.T) {
-	transport, err := listenTestTransport("127.0.0.1:0", Config{
+	transport, err := listenTestTransport("127.0.0.1:0", UDPConfig{
 		PeerID: "test-local",
 	})
 	if err != nil {
@@ -84,7 +84,7 @@ func TestAddKnownPeerID(t *testing.T) {
 }
 
 func TestAddKnownPeerIDDoesNotAffectAddPeer(t *testing.T) {
-	transport, err := listenTestTransport("127.0.0.1:0", Config{
+	transport, err := listenTestTransport("127.0.0.1:0", UDPConfig{
 		PeerID: "test-local",
 	})
 	if err != nil {
@@ -110,7 +110,7 @@ func TestAddKnownPeerIDDoesNotAffectAddPeer(t *testing.T) {
 }
 
 func TestSendToUsesExplicitReplyAddressOverConfiguredOutbound(t *testing.T) {
-	receiver, err := listenTestTransport("127.0.0.1:0", Config{
+	receiver, err := listenTestTransport("127.0.0.1:0", UDPConfig{
 		PeerID:     "peer-a",
 		KnownPeers: map[string]*net.UDPAddr{"peer-b": nil},
 	})
@@ -120,7 +120,7 @@ func TestSendToUsesExplicitReplyAddressOverConfiguredOutbound(t *testing.T) {
 	}
 	defer receiver.Close()
 
-	sender, err := listenTestTransport("127.0.0.1:0", Config{
+	sender, err := listenTestTransport("127.0.0.1:0", UDPConfig{
 		PeerID: "peer-b",
 		KnownPeers: map[string]*net.UDPAddr{
 			"peer-a": {IP: net.ParseIP("192.0.2.10"), Port: 33434},
@@ -148,7 +148,7 @@ func TestSendToUsesExplicitReplyAddressOverConfiguredOutbound(t *testing.T) {
 }
 
 func TestReplaceDiscoveryAddrsKeepsKnownPeerID(t *testing.T) {
-	transport := &Transport{}
+	transport := &UDPTransport{}
 	transport.SetPeerAddrs("peer-a", []*net.UDPAddr{{IP: net.ParseIP("127.0.0.1"), Port: 1234}})
 
 	transport.ReplaceDiscoveryAddrs(nil, nil)
@@ -163,7 +163,7 @@ func TestReplaceDiscoveryAddrsKeepsKnownPeerID(t *testing.T) {
 
 func TestObservedPeerAddrExpiresAndIsRemovedWithPeer(t *testing.T) {
 	now := time.Unix(100, 0)
-	transport := &Transport{clock: func() time.Time { return now }}
+	transport := &UDPTransport{clock: func() time.Time { return now }}
 	addr := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 1234}
 
 	transport.SetObservedPeerAddr("peer-a", addr, now.Add(time.Minute), true)
@@ -197,7 +197,7 @@ func TestObservedPeerAddrExpiresAndIsRemovedWithPeer(t *testing.T) {
 }
 
 func TestReceiveRejectsMessageTooLarge(t *testing.T) {
-	transport, err := listenTestTransport("127.0.0.1:0", Config{
+	transport, err := listenTestTransport("127.0.0.1:0", UDPConfig{
 		PeerID:          "node-b",
 		MaxMessageBytes: 8,
 	})
@@ -225,7 +225,7 @@ func TestReceiveRejectsMessageTooLarge(t *testing.T) {
 func TestReceiveRejectsQuotaExceeded(t *testing.T) {
 	now := time.Unix(1000, 0)
 	var event Event
-	transport, err := listenTestTransport("127.0.0.1:0", Config{
+	transport, err := listenTestTransport("127.0.0.1:0", UDPConfig{
 		PeerID: "node-b",
 		KnownPeers: map[string]*net.UDPAddr{
 			"node-a": nil,
@@ -267,7 +267,7 @@ func TestReceiveRejectsQuotaExceeded(t *testing.T) {
 
 func TestReceiveRejectsReplay(t *testing.T) {
 	now := time.Unix(1000, 0)
-	transport, err := listenTestTransport("127.0.0.1:0", Config{
+	transport, err := listenTestTransport("127.0.0.1:0", UDPConfig{
 		PeerID: "node-b",
 		KnownPeers: map[string]*net.UDPAddr{
 			"node-a": nil,
@@ -305,7 +305,7 @@ func TestReceiveRejectsReplay(t *testing.T) {
 
 func TestReceiveRejectsUnsupportedWireVersion(t *testing.T) {
 	now := time.Unix(1000, 0)
-	transport, err := listenTestTransport("127.0.0.1:0", Config{
+	transport, err := listenTestTransport("127.0.0.1:0", UDPConfig{
 		PeerID: "node-b",
 		KnownPeers: map[string]*net.UDPAddr{
 			"node-a": nil,
@@ -373,7 +373,7 @@ func rawWireMessage(message *Message) ([]byte, error) {
 
 func TestReceiveTimeoutIsNotLogged(t *testing.T) {
 	var logged bool
-	transport, err := listenTestTransport("127.0.0.1:0", Config{
+	transport, err := listenTestTransport("127.0.0.1:0", UDPConfig{
 		PeerID: "test-local",
 		Log: func(event Event) {
 			logged = true
@@ -398,7 +398,7 @@ func TestReceiveTimeoutIsNotLogged(t *testing.T) {
 
 func TestSendPrefersSuccessfulAddrAndDeprioritizesBackoff(t *testing.T) {
 	now := time.Unix(1000, 0)
-	transport := &Transport{
+	transport := &UDPTransport{
 		clock:           func() time.Time { return now },
 		maxMessageBytes: DefaultMaxMessage,
 	}
@@ -439,7 +439,7 @@ func TestSendPrefersSuccessfulAddrAndDeprioritizesBackoff(t *testing.T) {
 
 func TestSendOrdersByReachabilityRank(t *testing.T) {
 	now := time.Unix(1000, 0)
-	transport := &Transport{
+	transport := &UDPTransport{
 		clock:           func() time.Time { return now },
 		maxMessageBytes: DefaultMaxMessage,
 	}
@@ -464,7 +464,7 @@ func TestSendOrdersByReachabilityRank(t *testing.T) {
 
 func TestReceiveRecordsAddrSuccess(t *testing.T) {
 	now := time.Unix(1000, 0)
-	transport, err := listenTestTransport("127.0.0.1:0", Config{
+	transport, err := listenTestTransport("127.0.0.1:0", UDPConfig{
 		PeerID: "node-b",
 		KnownPeers: map[string]*net.UDPAddr{
 			"node-a": nil,
@@ -509,13 +509,13 @@ func TestReceiveRecordsAddrSuccess(t *testing.T) {
 }
 
 func TestLastSendAddr(t *testing.T) {
-	transportA, err := listenTestTransport("127.0.0.1:0", Config{PeerID: "node-a"})
+	transportA, err := listenTestTransport("127.0.0.1:0", UDPConfig{PeerID: "node-a"})
 	if err != nil {
 		skipRestrictedSocket(t, err)
 		t.Fatalf("Listen: %v", err)
 	}
 	defer transportA.Close()
-	transportB, err := listenTestTransport("127.0.0.1:0", Config{PeerID: "node-b"})
+	transportB, err := listenTestTransport("127.0.0.1:0", UDPConfig{PeerID: "node-b"})
 	if err != nil {
 		skipRestrictedSocket(t, err)
 		t.Fatalf("Listen: %v", err)
@@ -532,20 +532,18 @@ func TestLastSendAddr(t *testing.T) {
 }
 
 func TestRemovePeerClearsAddrState(t *testing.T) {
-	transport := &Transport{clock: time.Now}
+	transport := &UDPTransport{clock: time.Now}
 	transport.SetPeerAddrs("peer-a", []*net.UDPAddr{{IP: net.ParseIP("127.0.0.1"), Port: 1234}})
 	transport.RecordAddrSuccess("peer-a", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 1234})
-	transport.recentInbound = map[string]recentInboundPath{
-		"peer-a": {
-			Addr:  &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 4321},
-			Until: time.Now().Add(time.Minute),
-		},
+	transport.ensurePeer("peer-a").recent = recentInboundPath{
+		Addr:  &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 4321},
+		Until: time.Now().Add(time.Minute),
 	}
 	transport.RemovePeer("peer-a")
 	if transport.LastSendAddr("peer-a") != nil {
 		t.Fatalf("LastSendAddr after RemovePeer should be nil")
 	}
-	if transport.activeRecentInboundPath("peer-a") != nil {
+	if transport.peer("peer-a").recent.Addr != nil {
 		t.Fatalf("recent inbound path after RemovePeer should be nil")
 	}
 }
@@ -564,7 +562,7 @@ func TestReceiveClassifiesOversizedDataEvenWithReadError(t *testing.T) {
 	readErr := errors.New("datagram was truncated by the socket")
 	for _, n := range []int{0, 9} {
 		var event Event
-		transport, err := NewTransport(Config{PeerID: "node", MaxMessageBytes: 8, Log: func(e Event) { event = e }}, datagramReadResult{n: n, err: readErr})
+		transport, err := NewUDPTransport(UDPConfig{PeerID: "node", MaxMessageBytes: 8, Log: func(e Event) { event = e }}, datagramReadResult{n: n, err: readErr})
 		if err != nil {
 			t.Fatal(err)
 		}

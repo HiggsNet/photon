@@ -156,29 +156,31 @@ func (d *Daemon) Run(ctx context.Context) (err error) {
 	defer packet.Close()
 	packet.ikeTrace = ikeTrace
 	packet.configureOutboundRoutes(listenAddr.Addr(), config.Overlay.SplitRoutes)
-	transport, err := gossip.NewTransport(gossip.Config{PeerID: string(config.ManagedZone), KnownPeers: bootstrap}, packet)
+	transport, err := gossip.NewUDPTransport(gossip.UDPConfig{PeerID: string(config.ManagedZone), KnownPeers: bootstrap}, packet)
 	if err != nil {
 		return err
 	}
-	executor := corehost.NewGossipObjectPullExecutor(corehost.GossipObjectPullExecutorConfig{
+	pulls := corehost.NewObjectPullDriver(corehost.TCPClientConfig{
 		Client:    objectPullClient{routes: packet.outboundRoutes},
 		Discovery: driver.GossipPeerDiscoveryInput,
 	})
-	if err := driver.StartPersistentObjectPull(ctx, func(ctx context.Context, addr string) (net.Conn, error) {
-		return packet.outboundRoutes.dialObjectPull(ctx, net.Dialer{Timeout: 1500 * time.Millisecond, KeepAlive: 30 * time.Second}, addr)
-	}, executor); err != nil {
+	tcpConfig := corehost.TCPConfig{
+		Listener: gossipListener{packet},
+		Dial: func(ctx context.Context, addr string) (net.Conn, error) {
+			return packet.outboundRoutes.dialObjectPull(ctx, net.Dialer{Timeout: 1500 * time.Millisecond, KeepAlive: 30 * time.Second}, addr)
+		},
+		ObjectPull: pulls,
+	}
+	if err := driver.StartTCP(ctx, tcpConfig); err != nil {
 		return err
 	}
-	if err := driver.StartGossipObjectPullServer(ctx, gossipListener{packet}, 0, 0); err != nil {
+	if err := driver.BindUDP(transport); err != nil {
 		return err
 	}
-	if err := driver.StartGossipObjectPullWorkers(ctx, executor, 0, 0); err != nil {
+	if err := driver.RefreshGossipDiscovery(time.Now()); err != nil {
 		return err
 	}
-	if err := driver.RefreshGossipDiscovery(time.Now(), transport); err != nil {
-		return err
-	}
-	if err := driver.StartGossipTransport(ctx, transport, func(err error) { gossipLog.Warn("gossip_receive_failed", "error", err) }); err != nil {
+	if err := driver.StartUDP(ctx, transport, func(err error) { gossipLog.Warn("gossip_receive_failed", "error", err) }); err != nil {
 		return err
 	}
 	networkTargets := networkRouteTargets{splitRoutes: config.Overlay.SplitRoutes, changed: make(chan struct{}, 1)}
@@ -405,7 +407,7 @@ func (d *Daemon) Run(ctx context.Context) (err error) {
 	proxyPublished := make(chan struct{}, 1)
 	gossipDone := make(chan error, 1)
 	go func(initial map[string]*net.UDPAddr) {
-		gossipDone <- runMeshGossip(gossipCtx, config, state, driver, transport, logger, initial, gossipRefresh, mesh.leafIntents, proxyPublished, gossipPublished)
+		gossipDone <- runMeshGossip(gossipCtx, config, state, driver, logger, initial, gossipRefresh, mesh.leafIntents, proxyPublished, gossipPublished)
 	}(bootstrap)
 	gossipExited := false
 	defer func() {

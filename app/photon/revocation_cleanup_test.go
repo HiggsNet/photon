@@ -269,7 +269,7 @@ func TestDaemonRevocationCleanupPeerCache(t *testing.T) {
 	service.notifyStateChanged(reconcileAll)
 	service.processEvents(context.Background(), nil)
 
-	setTestGossipTransport(t, service, &gossip.Transport{})
+	setTestGossipTransport(t, service, &gossip.UDPTransport{})
 	if err := service.handleSyncTimerEvent(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +382,7 @@ func TestRevocationDenyFirstCombinedSmoke(t *testing.T) {
 		order = append(order, layer)
 	}
 	firewallDriver.desired = nil
-	setTestGossipTransport(t, service, &gossip.Transport{})
+	setTestGossipTransport(t, service, &gossip.UDPTransport{})
 	if err := service.handleSyncTimerEvent(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}

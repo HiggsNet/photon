@@ -11,6 +11,7 @@ import (
 
 	"github.com/HiggsNet/photon/internal/photonlinux"
 	"github.com/HiggsNet/photon/pkg/core/gossip"
+	corehost "github.com/HiggsNet/photon/pkg/core/host"
 	corestate "github.com/HiggsNet/photon/pkg/core/state"
 )
 
@@ -22,7 +23,7 @@ func TestPersistentGossipPullBootstrapAndOneWayDial(t *testing.T) {
 	// A has an identity key but has not committed its delegation.
 	delete(verifiedA.Network.Zones, verifiedA.ManagedZone)
 
-	listen := func(cfg *appConfig) (*gossip.Transport, *catalogTestDatagram) {
+	listen := func(cfg *appConfig) (*gossip.UDPTransport, *catalogTestDatagram) {
 		t.Helper()
 		datagram, err := photonlinux.ListenGossipDatagram(cfg.ListenAddr)
 		if err != nil {
@@ -30,7 +31,7 @@ func TestPersistentGossipPullBootstrapAndOneWayDial(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = datagram.Close() })
 		guard := &catalogTestDatagram{DatagramIO: datagram}
-		transport, err := gossip.NewTransport(gossip.Config{PeerID: cfg.PeerID, MaxMessageBytes: catalogBudget}, guard)
+		transport, err := gossip.NewUDPTransport(gossip.UDPConfig{PeerID: cfg.PeerID, MaxMessageBytes: catalogBudget}, guard)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -50,12 +51,12 @@ func TestPersistentGossipPullBootstrapAndOneWayDial(t *testing.T) {
 	setTestGossipTransport(t, a, transportA)
 	setTestGossipTransport(t, b, transportB)
 
-	if err := startObjectPullServer(ctx, b); err != nil {
+	if err := startGossipTCP(ctx, b); err != nil {
 		t.Fatal(err)
 	}
 	// Deliberately omit A's TCP listener. This models an outbound-only NAT host.
 	dials := make(chan net.Conn, 4)
-	if err := a.gossipDriver.StartPersistentObjectPull(ctx, func(ctx context.Context, addr string) (net.Conn, error) {
+	if err := a.gossipDriver.StartTCP(ctx, corehost.TCPConfig{ObjectPull: a.objectPull, Dial: func(ctx context.Context, addr string) (net.Conn, error) {
 		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 		if err == nil {
 			select {
@@ -66,11 +67,11 @@ func TestPersistentGossipPullBootstrapAndOneWayDial(t *testing.T) {
 			}
 		}
 		return conn, err
-	}, a.objectPullExecutor); err != nil {
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	drivers := []*Daemon{a, b}
-	transports := []*gossip.Transport{transportA, transportB}
+	transports := []*gossip.UDPTransport{transportA, transportB}
 	waitFor := func(label string, ready func() bool) {
 		t.Helper()
 		for !ready() {
@@ -86,11 +87,6 @@ func TestPersistentGossipPullBootstrapAndOneWayDial(t *testing.T) {
 	case <-dials:
 		t.Fatal("pending node dialed an authenticated transport")
 	default:
-	}
-	for _, service := range drivers {
-		if err := service.gossipDriver.StartGossipObjectPullWorkers(ctx, service.objectPullExecutor, 0, 0); err != nil {
-			t.Fatal(err)
-		}
 	}
 
 	// An unmodified short-TCP client can still use the shared listener during auto-join.
@@ -217,12 +213,12 @@ func TestPersistentGossipPullKeepsBothDirectionsUntilRevocation(t *testing.T) {
 	configA, configB := defaultAppConfig(), defaultAppConfig()
 	configA.PeerID, configA.ListenAddr = verifiedA.ManagedZone.String(), "127.0.0.1:0"
 	configB.PeerID, configB.ListenAddr = verifiedBValue.ManagedZone.String(), "127.0.0.1:0"
-	transportA, err := listenTestGossipTransport(configA.ListenAddr, gossip.Config{PeerID: configA.PeerID})
+	transportA, err := listenTestGossipTransport(configA.ListenAddr, gossip.UDPConfig{PeerID: configA.PeerID})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer transportA.Close()
-	transportB, err := listenTestGossipTransport(configB.ListenAddr, gossip.Config{PeerID: configB.PeerID})
+	transportB, err := listenTestGossipTransport(configB.ListenAddr, gossip.UDPConfig{PeerID: configB.PeerID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,10 +235,7 @@ func TestPersistentGossipPullKeepsBothDirectionsUntilRevocation(t *testing.T) {
 	setTestGossipTransport(t, a, transportA)
 	setTestGossipTransport(t, b, transportB)
 	for _, daemon := range []*Daemon{a, b} {
-		if err := startObjectPullServer(ctx, daemon); err != nil {
-			t.Fatal(err)
-		}
-		if err := daemon.gossipDriver.StartGossipObjectPullWorkers(ctx, daemon.objectPullExecutor, 0, 0); err != nil {
+		if err := startGossipTCP(ctx, daemon); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -261,7 +254,7 @@ func TestPersistentGossipPullKeepsBothDirectionsUntilRevocation(t *testing.T) {
 			}
 			break
 		}
-		if err := pumpEventLoopSync(ctx, []*Daemon{a, b}, []*gossip.Transport{transportA, transportB}); err != nil {
+		if err := pumpEventLoopSync(ctx, []*Daemon{a, b}, []*gossip.UDPTransport{transportA, transportB}); err != nil {
 			t.Fatalf("automatic TCP discovery: %v, A=%+v B=%+v", err, pathsA, pathsB)
 		}
 	}
@@ -293,7 +286,7 @@ func TestPersistentGossipPullKeepsBothDirectionsUntilRevocation(t *testing.T) {
 		if paths.Outbound.State != "connected" && paths.Inbound.State != "connected" {
 			break
 		}
-		if err := pumpEventLoopSync(ctx, []*Daemon{a, b}, []*gossip.Transport{transportA, transportB}); err != nil {
+		if err := pumpEventLoopSync(ctx, []*Daemon{a, b}, []*gossip.UDPTransport{transportA, transportB}); err != nil {
 			t.Fatalf("revocation did not close both connections: %v, paths=%+v", err, paths)
 		}
 	}
@@ -314,17 +307,17 @@ func TestPersistentGossipPullDetectsLegacyPeerOverTCP(t *testing.T) {
 	defer a.Close()
 	defer b.Close()
 	// Start B with only the original framed request/response server.
-	if err := b.gossipDriver.StartGossipObjectPullServer(ctx, listener, 0, 0); err != nil {
+	if err := b.gossipDriver.StartTCP(ctx, corehost.TCPConfig{Listener: listener}); err != nil {
 		t.Fatal(err)
 	}
 	dialed := make(chan struct{}, 2)
-	if err := a.gossipDriver.StartPersistentObjectPull(ctx, func(ctx context.Context, addr string) (net.Conn, error) {
+	if err := a.gossipDriver.StartTCP(ctx, corehost.TCPConfig{ObjectPull: a.objectPull, Dial: func(ctx context.Context, addr string) (net.Conn, error) {
 		select {
 		case dialed <- struct{}{}:
 		default:
 		}
 		return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
-	}, a.objectPullExecutor); err != nil {
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	for {
@@ -342,7 +335,7 @@ func TestPersistentGossipPullDetectsLegacyPeerOverTCP(t *testing.T) {
 		}
 	}
 	for range 2 {
-		result := a.objectPullExecutor.PullGossipObject(ctx, gossip.StartObjectPullAction{
+		result := a.objectPull.PullObject(ctx, gossip.StartObjectPullAction{
 			PeerID: configB.PeerID, Zone: verifiedB.ManagedZone,
 		})
 		if result.Err != nil || result.Transport != "tcp-short" || result.Snapshot == nil {

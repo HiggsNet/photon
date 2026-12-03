@@ -47,7 +47,7 @@ func BenchmarkGossipReadPaths(b *testing.B) {
 	driver := NewGossipDriver(NewClock(func() time.Time { return now }), DefaultEventBuffer, store, GossipDriverConfig{PeerID: "local.catofes."})
 	defer driver.Stop()
 	path := zone.ZonePath("peer.catofes.")
-	transport, err := gossip.NewTransport(gossip.Config{PeerID: "local.catofes.", Clock: func() time.Time { return now }}, &memoryGossipDatagram{})
+	transport, err := gossip.NewUDPTransport(gossip.UDPConfig{PeerID: "local.catofes.", Clock: func() time.Time { return now }}, &memoryGossipDatagram{})
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func BenchmarkGossipReadPaths(b *testing.B) {
 	}{
 		{"discovery", func() { gossipReadBenchmarkResult = driver.gossipDiscoveryInput("", true) }},
 		{"inbound_path", func() { driver.acceptGossipInboundPath(b.Context(), packet, now, transport) }},
-		{"tcp_zone", func() { gossipReadBenchmarkResult = driver.GossipObjectPullResponse(zoneRequest, now) }},
+		{"tcp_zone", func() { gossipReadBenchmarkResult = driver.pulls().serveRequest(zoneRequest, false, now) }},
 	}
 	for _, c := range cases {
 		b.Run(c.name, func(b *testing.B) {

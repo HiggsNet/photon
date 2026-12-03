@@ -12,54 +12,69 @@ import (
 var (
 	ErrDatagramReceiverRequired = errors.New("gossip datagram receiver is required")
 	ErrDatagramReceiverStarted  = errors.New("gossip datagram receiver is already started")
-	ErrGossipTransportRequired  = errors.New("gossip transport is required")
+	ErrUDPTransportRequired     = errors.New("gossip UDP transport is required")
 )
 
-// BindGossipTransport installs the common UDP transport used by GossipDriver for
-// send, reply routing and its rebuildable peer address book. Composition may
-// replace an unstarted fixture transport before the receive loop begins.
-func (driver *GossipDriver) BindGossipTransport(transport *gossip.Transport) error {
-	if driver == nil {
+// bindUDPLocked permits replacing an unstarted socket and keeps the old
+// socket's UDP state separate from the new socket and the shared TCP peers.
+func (transport *Transport) bindUDPLocked(udp *gossip.UDPTransport) error {
+	if transport.stopped {
 		return ErrGossipDriverStopped
 	}
-	if transport == nil {
-		return ErrGossipTransportRequired
+	if transport.udp == udp {
+		return nil
 	}
-	driver.mu.Lock()
-	defer driver.mu.Unlock()
-	if driver.stopped {
-		return ErrGossipDriverStopped
-	}
-	if driver.datagramReceiver != nil && driver.gossipTransport != transport {
+	if transport.receiver != nil {
 		return ErrDatagramReceiverStarted
 	}
-	driver.gossipTransport = transport
+	if transport.udp != nil {
+		transport.udp.BindPeerTable(nil)
+		transport.peers.clearUDP()
+	}
+	udp.BindPeerTable(&transport.peers)
+	transport.udp = udp
 	return nil
 }
 
-// StartGossipTransport binds the concrete common transport and starts its
-// single driver-owned receive loop.
-func (driver *GossipDriver) StartGossipTransport(ctx context.Context, transport *gossip.Transport, onError func(error)) error {
-	if err := driver.BindGossipTransport(transport); err != nil {
-		return err
+// BindUDP installs an unstarted UDP implementation.
+func (driver *GossipDriver) BindUDP(udp *gossip.UDPTransport) error {
+	if driver == nil {
+		return ErrGossipDriverStopped
 	}
-	return driver.startGossipDatagramReceiver(ctx, transport, onError)
+	if udp == nil {
+		return ErrUDPTransportRequired
+	}
+	driver.transport.mu.Lock()
+	defer driver.transport.mu.Unlock()
+	return driver.transport.bindUDPLocked(udp)
 }
 
-func (driver *GossipDriver) gossipTransportForRead() *gossip.Transport {
+// StartUDP starts reading UDP packets into the host event queue.
+func (driver *GossipDriver) StartUDP(ctx context.Context, udp *gossip.UDPTransport, onError func(error)) error {
+	if udp == nil {
+		return ErrUDPTransportRequired
+	}
+	return driver.startDatagramReceiver(ctx, udp, onError)
+}
+
+func (driver *GossipDriver) Transport() *Transport {
 	if driver == nil {
 		return nil
 	}
-	driver.mu.RLock()
-	defer driver.mu.RUnlock()
-	return driver.gossipTransport
+	return &driver.transport
 }
 
-// Transport returns the common gossip transport owned by GossipDriver. Callers may
-// inspect or update its address book, but must not keep a second transport
-// pointer as an independent source of truth.
-func (driver *GossipDriver) Transport() *gossip.Transport {
-	return driver.gossipTransportForRead()
+func (driver *GossipDriver) startDatagramReceiver(ctx context.Context, receiver datagramReceiver, onError func(error)) error {
+	if driver == nil {
+		return ErrGossipDriverStopped
+	}
+	return driver.transport.startUDP(ctx, receiver, func(packet *gossip.Packet) {
+		select {
+		case driver.events <- GossipPacketReceived{Packet: packet}:
+		default:
+			driver.recordGossipDatagramDrop(packet)
+		}
+	}, onError)
 }
 
 // datagramReceiver is the receive/close capability owned by GossipDriver.
@@ -71,17 +86,12 @@ type datagramReceiver interface {
 	Close() error
 }
 
-// startGossipDatagramReceiver starts the driver-owned, bounded receive loop.
-// GossipDriver.Stop cancels the loop, closes the injected receiver to unblock a
-// blocking Receive call, and waits for the receive goroutine to exit.
-func (driver *GossipDriver) startGossipDatagramReceiver(
+func (transport *Transport) startUDP(
 	ctx context.Context,
 	receiver datagramReceiver,
+	onPacket func(*gossip.Packet),
 	onError func(error),
 ) error {
-	if driver == nil {
-		return ErrGossipDriverStopped
-	}
 	if receiver == nil {
 		return ErrDatagramReceiverRequired
 	}
@@ -89,32 +99,40 @@ func (driver *GossipDriver) startGossipDatagramReceiver(
 		ctx = context.Background()
 	}
 	receiveCtx, cancel := context.WithCancel(ctx)
-	driver.mu.Lock()
-	if driver.stopped {
-		driver.mu.Unlock()
+	transport.mu.Lock()
+	if transport.stopped {
+		transport.mu.Unlock()
 		cancel()
 		return ErrGossipDriverStopped
 	}
-	if driver.datagramReceiver != nil {
-		driver.mu.Unlock()
+	if transport.receiver != nil {
+		transport.mu.Unlock()
 		cancel()
 		return ErrDatagramReceiverStarted
 	}
-	driver.datagramReceiver = receiver
-	driver.datagramCancel = cancel
-	driver.datagramWG.Add(1)
-	driver.mu.Unlock()
+	if udp, ok := receiver.(*gossip.UDPTransport); ok {
+		if err := transport.bindUDPLocked(udp); err != nil {
+			transport.mu.Unlock()
+			cancel()
+			return err
+		}
+	}
+	transport.receiver = receiver
+	transport.cancelUDP = cancel
+	transport.udpWorkers.Add(1)
+	transport.mu.Unlock()
 
-	go driver.runGossipDatagramReceiver(receiveCtx, receiver, onError)
+	go transport.receiveUDP(receiveCtx, receiver, onPacket, onError)
 	return nil
 }
 
-func (driver *GossipDriver) runGossipDatagramReceiver(
+func (transport *Transport) receiveUDP(
 	ctx context.Context,
 	receiver datagramReceiver,
+	onPacket func(*gossip.Packet),
 	onError func(error),
 ) {
-	defer driver.datagramWG.Done()
+	defer transport.udpWorkers.Done()
 	var closeOnce sync.Once
 	closeReceiver := func() { closeOnce.Do(func() { _ = receiver.Close() }) }
 	stopClose := context.AfterFunc(ctx, closeReceiver)
@@ -147,11 +165,7 @@ func (driver *GossipDriver) runGossipDatagramReceiver(
 			return
 		default:
 		}
-		select {
-		case driver.events <- GossipPacketReceived{Packet: packet}:
-		default:
-			driver.recordGossipDatagramDrop(packet)
-		}
+		onPacket(packet)
 	}
 }
 

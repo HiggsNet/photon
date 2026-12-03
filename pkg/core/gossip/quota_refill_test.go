@@ -84,7 +84,7 @@ func TestPeerQuotaLargeIdleRefillDoesNotOverflow(t *testing.T) {
 }
 
 func TestTransportDisabledDiagnosticsFastPathDoesNotAllocate(t *testing.T) {
-	transport := &Transport{}
+	transport := &UDPTransport{}
 	if allocs := testing.AllocsPerRun(1000, func() { transport.logEvent(Event{}, nil, time.Time{}) }); allocs != 0 {
 		t.Fatalf("disabled successful-packet diagnostics allocate %v times", allocs)
 	}

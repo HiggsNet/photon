@@ -63,7 +63,7 @@ func TestInboundObservedPathUsesPublishedStateAndRechecksChangedRevision(t *test
 			}
 			driver := NewGossipDriver(newFakeClock(now), 2, store, GossipDriverConfig{PeerID: "local.catofes."})
 			defer driver.Stop()
-			transport, err := gossip.NewTransport(gossip.Config{PeerID: "local.catofes.", Clock: func() time.Time { return now }}, &memoryGossipDatagram{})
+			transport, err := gossip.NewUDPTransport(gossip.UDPConfig{PeerID: "local.catofes.", Clock: func() time.Time { return now }}, &memoryGossipDatagram{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -95,7 +95,7 @@ func TestInboundObservedVerificationDoesNotSurviveNextPacket(t *testing.T) {
 	store := corestate.NewStore(&corestate.VerifiedState{ManagedZone: "local.catofes.", Network: network}, nil, nil)
 	driver := NewGossipDriver(newFakeClock(now), 2, store, GossipDriverConfig{PeerID: "local.catofes."})
 	defer driver.Stop()
-	transport, err := gossip.NewTransport(gossip.Config{PeerID: "local.catofes.", Clock: func() time.Time { return now }}, &memoryGossipDatagram{})
+	transport, err := gossip.NewUDPTransport(gossip.UDPConfig{PeerID: "local.catofes.", Clock: func() time.Time { return now }}, &memoryGossipDatagram{})
 	if err != nil {
 		t.Fatal(err)
 	}

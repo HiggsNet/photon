@@ -221,8 +221,8 @@ func (client successfulObjectPullClient) Exchange(_ context.Context, _ string, r
 	return &gossip.ObjectPullResponse{OK: true, Snapshot: &corestate.ZoneSnapshot{Zone: request.Zone}}, nil
 }
 
-func memoryObjectPullExecutor(pulls chan gossip.StartObjectPullAction) *GossipObjectPullExecutor {
-	return NewGossipObjectPullExecutor(GossipObjectPullExecutorConfig{
+func memoryObjectPullDriver(pulls chan gossip.StartObjectPullAction) *ObjectPullDriver {
+	return NewObjectPullDriver(TCPClientConfig{
 		Client: successfulObjectPullClient{pulls: pulls},
 		Discovery: func(string) GossipDiscoveryInput {
 			return GossipDiscoveryInput{
@@ -249,7 +249,7 @@ func TestGossipDriverExecuteGossipActionsUsesCommonOrdering(t *testing.T) {
 	driver := NewGossipDriver(clock, 4, state, GossipDriverConfig{PeerID: "local.catofes.", Limits: corestate.DefaultSyncLimits()})
 	defer driver.Stop()
 	pulls := make(chan gossip.StartObjectPullAction, 1)
-	if err := driver.StartGossipObjectPullWorkers(t.Context(), memoryObjectPullExecutor(pulls), 1, 1); err != nil {
+	if err := driver.StartTCP(t.Context(), TCPConfig{ObjectPull: memoryObjectPullDriver(pulls), Workers: 1, QueueSize: 1}); err != nil {
 		t.Fatal(err)
 	}
 	session := &gossip.SyncSession{PeerID: "peer-a", State: gossip.SyncSessionCompleted}

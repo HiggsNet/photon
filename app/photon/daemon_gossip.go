@@ -15,10 +15,10 @@ import (
 
 // refreshGossipDiscovery updates the transport address book through the common Driver.
 func (d *Daemon) refreshGossipDiscovery() {
-	if d.State == nil || d.gossipDriver == nil || d.gossipDriver.Transport() == nil {
+	if d.State == nil || d.gossipDriver == nil || d.gossipDriver.Transport().UDP() == nil {
 		return
 	}
-	if err := d.gossipDriver.RefreshGossipDiscovery(d.now(), d.gossipDriver.Transport()); err != nil {
+	if err := d.gossipDriver.RefreshGossipDiscovery(d.now()); err != nil {
 		d.logWarn("endpoint", "discovery_refresh_failed", map[string]any{"error": err})
 	}
 }
@@ -40,13 +40,13 @@ func gossipDriverConfig(app *appConfig, verified *corestate.VerifiedState, logge
 	}
 }
 
-// startObjectPullServer binds the platform listener and gives its lifecycle to
+// startGossipTCP binds the platform listener and gives its lifecycle to
 // GossipDriver.
-func startObjectPullServer(ctx context.Context, d *Daemon) error {
-	if d == nil || d.gossipDriver == nil || d.gossipDriver.Transport() == nil {
+func startGossipTCP(ctx context.Context, d *Daemon) error {
+	if d == nil || d.gossipDriver == nil || d.gossipDriver.Transport().UDP() == nil {
 		return errors.New("object-pull server runtime is not configured")
 	}
-	udp := d.gossipDriver.Transport().LocalAddr()
+	udp := d.gossipDriver.Transport().UDP().LocalAddr()
 	if udp == nil {
 		return errors.New("object-pull local address is not configured")
 	}
@@ -56,14 +56,15 @@ func startObjectPullServer(ctx context.Context, d *Daemon) error {
 	if err != nil {
 		return err
 	}
-	dialer := net.Dialer{Timeout: photonlinux.DefaultGossipObjectPullDialTimeout, KeepAlive: 30 * time.Second}
-	if err := d.gossipDriver.StartPersistentObjectPull(ctx, func(ctx context.Context, addr string) (net.Conn, error) {
-		return dialer.DialContext(ctx, "tcp", addr)
-	}, d.objectPullExecutor); err != nil {
-		_ = listener.Close()
-		return err
+	dialer := net.Dialer{Timeout: photonlinux.DefaultTCPDialTimeout, KeepAlive: 30 * time.Second}
+	config := corehost.TCPConfig{
+		Listener: listener,
+		Dial: func(ctx context.Context, addr string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "tcp", addr)
+		},
+		ObjectPull: d.objectPull,
 	}
-	if err := d.gossipDriver.StartGossipObjectPullServer(ctx, listener, 0, 0); err != nil {
+	if err := d.gossipDriver.StartTCP(ctx, config); err != nil {
 		_ = listener.Close()
 		return err
 	}
@@ -90,7 +91,7 @@ func (d *Daemon) handleGossipDriverEvent(ctx context.Context, hostEvent corehost
 	return changed, err
 }
 
-func (d *Daemon) openGossipTransport() (*gossip.Transport, error) {
+func (d *Daemon) openGossipTransport() (*gossip.UDPTransport, error) {
 	if d.Config == nil || d.gossipDriver == nil {
 		return nil, errors.New("gossip configuration is not initialized")
 	}
@@ -103,20 +104,20 @@ func (d *Daemon) openGossipTransport() (*gossip.Transport, error) {
 	if err != nil {
 		return nil, err
 	}
-	transport, err := gossip.NewTransport(gossipTransportConfig(config, d.Config, d.now), datagram)
+	transport, err := gossip.NewUDPTransport(gossipTransportConfig(config, d.Config, d.now), datagram)
 	if err != nil {
 		_ = datagram.Close()
 		return nil, err
 	}
-	if err := d.gossipDriver.BindGossipTransport(transport); err != nil {
+	if err := d.gossipDriver.BindUDP(transport); err != nil {
 		_ = datagram.Close()
 		return nil, err
 	}
 	return transport, nil
 }
 
-func gossipTransportConfig(config corehost.GossipDriverConfig, loggerConfig *appConfig, clock func() time.Time) gossip.Config {
-	return gossip.Config{
+func gossipTransportConfig(config corehost.GossipDriverConfig, loggerConfig *appConfig, clock func() time.Time) gossip.UDPConfig {
+	return gossip.UDPConfig{
 		PeerID:          config.PeerID,
 		KnownPeers:      config.Discovery.Bootstrap,
 		MaxMessageBytes: config.MaxDatagramBytes,
