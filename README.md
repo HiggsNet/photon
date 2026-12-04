@@ -27,6 +27,32 @@ BIRD 2.14+、nftables、iptables/IPv6、`ipset` 和 StrongSwan。缺少依赖时
 列出命令并退出；仅部署控制面或由外部环境提供依赖时，可以显式传入
 `--skip-dependency-check`（管道执行时使用 `sh -s -- --skip-dependency-check`）。
 
+### Arch Linux x86_64
+
+使用包含 Arch 软件包的 Linux Release。先把系统更新到当前版本，再运行安装脚本。
+将 `vX.Y.Z` 替换为对应的 Release 标签。
+
+```bash
+sudo pacman -Syu
+curl -fsSL https://raw.githubusercontent.com/HiggsNet/photon/vX.Y.Z/contrib/install.sh | \
+  sh -s -- --version vX.Y.Z
+```
+
+脚本从同一个 GitHub Release 下载并校验 `photon-bin` 和 `bird2-photon`，通过
+一次 `pacman -U` 安装。官方仓库的运行时依赖由 pacman 处理。配置和初始化
+完成后，可以运行 `sudo systemctl enable --now photon.service`。升级使用
+`update.sh`。卸载时先禁用并停止已启用的 Photon 服务，再运行
+`sudo pacman -R photon-bin bird2-photon`。
+
+Arch 包包含 `photon-admin` 命令和 unit。需要在同机配置 admin 实例时传入
+`--admin`。`--no-service`、自定义安装路径和 `--skip-dependency-check` 仍走通用
+tarball。已有 `/usr/local/bin` 安装可用 `--tarball` 继续更新。迁移到 pacman
+时，先禁用并停止旧服务，把旧二进制和 `/etc/systemd/system` 下的旧 unit 移出原路径，
+保留 `/etc/photon`，再安装并启用新 unit。升级或迁移 BIRD 时参见
+[托管 BIRD 换包说明](docs/new/bird-packages.md#启用配置)。
+
+### 原生安装选项
+
 原生安装是主要部署路径：它直接集成 systemd、宿主数据面和
 `photon-services` 生成的服务编排 artifact。Docker 是固定用户态依赖的备用路径，
 不取代管理员对宿主网络、Compose 和服务生命周期的管理。

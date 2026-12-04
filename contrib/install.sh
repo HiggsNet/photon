@@ -12,12 +12,14 @@ install_service=true
 enable_service=false
 install_admin=false
 skip_dependency_check=${PHOTON_SKIP_DEPENDENCY_CHECK:-false}
+use_tarball=false
+arch_packages=false
 
 usage() {
 	cat <<'EOF'
 Install Photon from a GitHub Release.
 
-Usage: install.sh [--component NAME] [--version VERSION] [--install-dir DIR] [--admin] [--no-service] [--enable-service] [--skip-dependency-check] [--update]
+Usage: install.sh [--component NAME] [--version VERSION] [--install-dir DIR] [--admin] [--no-service] [--enable-service] [--skip-dependency-check] [--tarball] [--update]
 
 Options:
   --version VERSION   Release tag to install (default: latest)
@@ -32,6 +34,7 @@ Options:
   --skip-dependency-check
                       Skip host runtime dependency checks (for control-plane-only
                       or externally managed deployments)
+  --tarball           Use the generic Linux archive on Arch Linux
   --update            Do nothing when the installed version is current; an
                       existing photon-admin installation is updated automatically
   -h, --help          Show this help
@@ -146,6 +149,105 @@ install_binary() {
 	fi
 }
 
+prepare_admin_config() {
+	admin_config_dir="/etc/photon/admin"
+	admin_config="${admin_config_dir}/config.yaml"
+	admin_config_tmp="${tmp_dir}/admin-config.yaml"
+	cat > "$admin_config_tmp" <<EOF
+# Photon admin instance. Keep its identity, gossip/observer ports, and data-plane
+# resources distinct from the node instance in /etc/photon/config.yaml.
+data_dir: ${admin_config_dir}
+state_path: ${admin_config_dir}/photon.db
+gossip:
+  listen_addr: "[::]:33435"
+EOF
+	if [ "$(id -u)" -eq 0 ]; then
+		install -d -m 0700 /etc/photon "$admin_config_dir"
+		if [ ! -e "$admin_config" ] && [ ! -L "$admin_config" ]; then
+			install -m 0600 "$admin_config_tmp" "$admin_config"
+		fi
+	elif command -v sudo >/dev/null 2>&1; then
+		sudo install -d -m 0700 /etc/photon "$admin_config_dir"
+		# The admin directory is root-owned 0700. The invoking non-root user
+		# cannot stat files below it, so an unprivileged [ -e ] reports false
+		# even when config.yaml exists and would overwrite operator settings on
+		# every update. Perform the existence check in the same privilege domain
+		# as the eventual install. Preserve symlinks as existing entries too.
+		if ! sudo test -e "$admin_config" && ! sudo test -L "$admin_config"; then
+			sudo install -m 0600 "$admin_config_tmp" "$admin_config"
+		fi
+	else
+		echo "error: cannot prepare ${admin_config_dir}; rerun as root" >&2
+		return 1
+	fi
+}
+
+install_arch_packages() {
+	if ! command -v pacman >/dev/null 2>&1; then
+		echo 'error: pacman is required on Arch Linux' >&2
+		return 1
+	fi
+	if [ "$arch" != amd64 ]; then
+		echo 'error: Arch packages require x86_64. Use --tarball for a generic Linux release.' >&2
+		return 1
+	fi
+	if ! pacman -Q photon-bin >/dev/null 2>&1; then
+		for legacy in /usr/local/bin/photon /usr/local/bin/photon-services /usr/local/bin/photon-admin \
+			/etc/systemd/system/photon.service /etc/systemd/system/photon-admin.service; do
+			if [ -e "$legacy" ] || [ -L "$legacy" ]; then
+				echo "error: legacy Photon installation at ${legacy}. Use --tarball to update it, or move its binaries and units aside before migrating to pacman." >&2
+				return 1
+			fi
+		done
+	fi
+
+	bird_asset=bird2-photon-arch-x86_64.pkg.tar.zst
+	photon_asset=photon-bin-arch-x86_64.pkg.tar.zst
+	checksum=photon-arch-x86_64.sha256
+	for asset in "$bird_asset" "$photon_asset" "$checksum"; do
+		curl -fL --retry 3 -o "${tmp_dir}/${asset}" "${base_url}/${asset}"
+	done
+	if ! arch_digest=$(cd "$tmp_dir" && sha256sum "$bird_asset" "$photon_asset") ||
+		[ "$arch_digest" != "$(cat "${tmp_dir}/${checksum}")" ]; then
+		echo 'error: Arch package SHA256 verification failed' >&2
+		return 1
+	fi
+
+	set -- pacman -U
+	if [ "$update_only" = true ]; then
+		set -- "$@" --needed
+	fi
+	# The script itself can be streaming on stdin. Pacman must not read it
+	# when asking for confirmation.
+	pacman_input=/dev/tty
+	if ! ( : < "$pacman_input" ) 2>/dev/null; then
+		set -- "$@" --noconfirm
+		pacman_input=/dev/null
+	fi
+	set -- "$@" -- "${tmp_dir}/${bird_asset}" "${tmp_dir}/${photon_asset}"
+	if [ "$(id -u)" -ne 0 ]; then
+		if ! command -v sudo >/dev/null 2>&1; then
+			echo 'error: rerun as root or install sudo to run pacman' >&2
+			return 1
+		fi
+		set -- sudo "$@"
+	fi
+	"$@" < "$pacman_input"
+	if [ "$install_admin" = true ]; then
+		prepare_admin_config
+	fi
+	if [ "$enable_service" = true ]; then
+		set -- systemctl enable photon.service
+		if [ "$install_admin" = true ]; then
+			set -- "$@" photon-admin.service
+		fi
+		if [ "$(id -u)" -ne 0 ]; then
+			set -- sudo "$@"
+		fi
+		"$@"
+	fi
+}
+
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 		--version)
@@ -181,6 +283,10 @@ while [ "$#" -gt 0 ]; do
 			;;
 		--skip-dependency-check)
 			skip_dependency_check=true
+			shift
+			;;
+		--tarball)
+			use_tarball=true
 			shift
 			;;
 		-h|--help)
@@ -247,7 +353,22 @@ case "$(uname -m)" in
 	*) echo "error: unsupported architecture: $(uname -m)" >&2; exit 1 ;;
 esac
 
-if [ "$package" = photon ]; then
+if [ "$component" = bundle ] && [ "$use_tarball" = false ] && [ "$install_service" = true ] \
+	&& [ "$skip_dependency_check" = false ] && [ "$install_dir" = /usr/local/bin ] \
+	&& [ "$service_dir" = /etc/systemd/system ] && [ -r /etc/os-release ] \
+	&& grep -Eq '^ID=(arch|"arch")$' /etc/os-release; then
+	arch_packages=true
+fi
+
+if [ "$arch_packages" = false ] && { [ "$package" = photon ] || [ "$package" = photon-services ]; } \
+	&& command -v pacman >/dev/null 2>&1 && pacman -Q photon-bin >/dev/null 2>&1 \
+	&& { [ "$install_dir" = /usr/local/bin ] || [ "$install_dir" = /usr/bin ] \
+		|| { [ "$package" = photon ] && [ "$install_service" = true ]; }; }; then
+	echo 'error: Photon is managed by pacman. Update the bundle with update.sh, or use --install-dir and --no-service for a separate archive installation.' >&2
+	exit 1
+fi
+
+if [ "$package" = photon ] && [ "$arch_packages" = false ]; then
 	case "$skip_dependency_check" in
 		true) ;;
 		false) check_runtime_dependencies ;;
@@ -283,6 +404,11 @@ checksum="${package}-${os}-${arch}.sha256"
 base_url="https://github.com/${repo}/releases/download/${version}"
 tmp_dir=$(mktemp -d)
 trap 'rm -rf "$tmp_dir"' EXIT HUP INT TERM
+
+if [ "$arch_packages" = true ]; then
+	install_arch_packages
+	exit 0
+fi
 
 if [ "$package" != photon ]; then
 	download_archive
@@ -348,36 +474,7 @@ else
 fi
 
 if [ "$install_admin" = true ]; then
-	admin_config_dir="/etc/photon/admin"
-	admin_config="${admin_config_dir}/config.yaml"
-	admin_config_tmp="${tmp_dir}/admin-config.yaml"
-	cat > "$admin_config_tmp" <<EOF
-# Photon admin instance. Keep its identity, gossip/observer ports, and data-plane
-# resources distinct from the node instance in /etc/photon/config.yaml.
-data_dir: ${admin_config_dir}
-state_path: ${admin_config_dir}/photon.db
-gossip:
-  listen_addr: "[::]:33435"
-EOF
-	if [ "$(id -u)" -eq 0 ]; then
-		install -d -m 0700 /etc/photon "$admin_config_dir"
-		if [ ! -e "$admin_config" ] && [ ! -L "$admin_config" ]; then
-			install -m 0600 "$admin_config_tmp" "$admin_config"
-		fi
-	elif command -v sudo >/dev/null 2>&1; then
-		sudo install -d -m 0700 /etc/photon "$admin_config_dir"
-		# The admin directory is root-owned 0700. The invoking non-root user
-		# cannot stat files below it, so an unprivileged [ -e ] reports false
-		# even when config.yaml exists and would overwrite operator settings on
-		# every update. Perform the existence check in the same privilege domain
-		# as the eventual install. Preserve symlinks as existing entries too.
-		if ! sudo test -e "$admin_config" && ! sudo test -L "$admin_config"; then
-			sudo install -m 0600 "$admin_config_tmp" "$admin_config"
-		fi
-	else
-		echo "error: cannot prepare ${admin_config_dir}; rerun as root" >&2
-		exit 1
-	fi
+	prepare_admin_config
 fi
 
 if [ "$install_service" = true ]; then

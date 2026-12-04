@@ -1,0 +1,43 @@
+pkgname=bird2-photon
+pkgver=2.20.1
+pkgrel=1
+pkgdesc='BIRD with the Photon Babel ETX and route hysteresis patch'
+arch=('x86_64')
+url='https://bird.nic.cz/'
+license=('GPL-2.0-or-later')
+depends=('glibc' 'libssh' 'ncurses' 'readline')
+makedepends=('flex' 'bison' 'pkgconf')
+options=('!debug')
+source=("https://bird.nic.cz/download/bird-$pkgver.tar.gz" 'bird2-babel-hysteresis.patch')
+sha256sums=('553dca02a9b324e3787b1d71334896d7f4afe00dad4c758c401a532bb3e86be2'
+            '575fa74dc290c588833a52520dc3fb38d75f3a4b1938e9e08a9af395cda2968c')
+
+prepare() {
+  cd "bird-$pkgver"
+  patch --batch --forward --fuzz=0 -Np1 -i "$srcdir/bird2-babel-hysteresis.patch"
+}
+
+build() {
+  cd "bird-$pkgver"
+  ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
+    --runstatedir=/run --enable-libssh
+  make
+}
+
+check() {
+  cd "bird-$pkgver"
+  cat > "$srcdir/photon-babel.conf" <<'EOF'
+router id 192.0.2.1;
+protocol babel {
+  etx loss scale 128;
+  hysteresis margin 24;
+  ipv6 { import all; export none; };
+}
+EOF
+  ./bird -p -c "$srcdir/photon-babel.conf"
+}
+
+package() {
+  cd "bird-$pkgver"
+  install -Dm755 -t "$pkgdir/usr/lib/photon/bird" bird birdc
+}

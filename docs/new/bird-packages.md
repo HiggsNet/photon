@@ -8,6 +8,7 @@
 | Photon flake 当前锁定依赖 | 2.20.0 | `bird2-photon` |
 | Ubuntu 24.04 LTS（Noble） | 2.14 | `bird2-photon-ubuntu-24.04-<arch>.deb` |
 | Ubuntu 26.04 LTS（Resolute） | 2.18 | `bird2-photon-ubuntu-26.04-<arch>.deb` |
+| Arch Linux x86_64 | 2.20.1 | `bird2-photon-arch-x86_64.pkg.tar.zst` |
 
 ## NixOS
 
@@ -50,6 +51,30 @@ sudo apt-get install -y --no-install-recommends build-essential fakeroot
 sudo apt-get build-dep -y --arch-only --no-install-recommends bird2
 bash contrib/packaging/build-bird2-ubuntu.sh ./dist
 ```
+
+## Arch Linux
+
+Photon 的 Linux Release 同时提供 `photon-bin`、`bird2-photon` 的 pacman 包和
+SHA256 文件。BIRD 对应的源码、补丁和 PKGBUILD 位于 `bird2-photon-arch-source.tar.gz`。
+安装入口见 [README](../../README.md#arch-linux-x86_64)。
+
+`bird2-photon` 在 `/usr/lib/photon/bird/` 提供 `bird` 和 `birdc`，Photon 的
+systemd unit 将这个目录放在 `PATH` 首位。宿主仍可独立安装和运行官方 `bird`。
+检查托管实例时用 `/usr/lib/photon/bird/birdc -s <control_socket> show status`。
+从 shell 手动运行 `photon daemon` 时，可用 `PATH=/usr/lib/photon/bird:$PATH photon daemon`
+选择同一套 BIRD。
+
+在 Arch x86_64 上本地打包时，安装 `base-devel`、`libssh`、`ncurses` 和
+`readline`，把 Linux amd64 tarball 和 `photon-linux-amd64.sha256` 放在同一目录，
+再以普通用户运行以下命令。
+
+```sh
+bash contrib/packaging/build-arch.sh ./dist/photon-vX.Y.Z-linux-amd64.tar.gz ./arch-dist
+```
+
+上游升级时更新 `bird2-photon/PKGBUILD` 的 `pkgver` 和源码 SHA256。同一上游版本
+修改补丁时更新补丁 SHA256。补丁改动或 Arch 依赖 ABI 变化需要重建时，递增
+`pkgrel`，以便 `update.sh` 安装新包。
 
 ## 启用配置
 

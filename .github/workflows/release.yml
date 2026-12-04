@@ -93,6 +93,40 @@ jobs:
             dist/*.tar.gz
             dist/*.sha256
 
+  arch:
+    name: Package and test Arch Linux x86_64
+    needs: build
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install packaging dependencies
+        run: pacman -Syu --noconfirm --needed git libssh ncurses readline bird
+
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: photon-linux-amd64
+          path: linux-dist
+
+      - name: Build Arch packages
+        run: |
+          set -euo pipefail
+          useradd -m builder
+          install -d -o builder -g builder arch-dist
+          runuser -u builder -- bash contrib/packaging/build-arch.sh linux-dist/*.tar.gz arch-dist
+
+      - name: Test installation and update with pacman
+        run: bash docs/scripts/arch-package-smoke.sh arch-dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: photon-linux-arch-x86_64
+          if-no-files-found: error
+          path: arch-dist/
+
   docker:
     name: Build Docker linux-${{ matrix.goarch }}
     permissions:
@@ -228,6 +262,7 @@ jobs:
     needs:
       - tests
       - build
+      - arch
       - docker-manifest
     runs-on: ubuntu-latest
     permissions:
@@ -249,7 +284,7 @@ jobs:
           if [ -f "$notes" ]; then
             cp "$notes" dist/RELEASE_NOTES.md
           else
-            printf '%s\n' 'Linux amd64/arm64 安装包及 SHA256 校验文件见附件。' '含 -rc.N 的版本为预发布，不更新正式版或 Docker latest。' > dist/RELEASE_NOTES.md
+            printf '%s\n' 'Linux amd64/arm64 和 Arch Linux x86_64 安装包及 SHA256 校验文件见附件。' '含 -rc.N 的版本为预发布，不更新正式版或 Docker latest。' > dist/RELEASE_NOTES.md
           fi
 
       - name: Publish release
@@ -262,3 +297,4 @@ jobs:
           files: |
             dist/*.tar.gz
             dist/*.sha256
+            dist/*.pkg.tar.zst

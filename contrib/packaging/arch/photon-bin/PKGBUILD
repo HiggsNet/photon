@@ -1,0 +1,28 @@
+pkgname=photon-bin
+pkgver=${PHOTON_ARCH_PKGVER:?build with build-arch.sh}
+pkgrel=1
+pkgdesc='Photon mesh daemon and services CLI'
+arch=('x86_64')
+url='https://github.com/HiggsNet/photon'
+license=('MIT')
+depends=('bird2-photon' 'iproute2' 'iputils' 'ipset' 'iptables' 'nftables'
+         'procps-ng' 'strongswan' 'systemd')
+provides=('photon')
+conflicts=('photon')
+options=('!strip' '!debug')
+source=("photon-${PHOTON_ARCH_TAG:?}-linux-amd64.tar.gz")
+sha256sums=("${PHOTON_ARCH_SHA256:?}")
+
+package() {
+  cd "photon-$PHOTON_ARCH_TAG-linux-amd64"
+  install -Dm755 -t "$pkgdir/usr/bin" photon photon-services photon-admin
+  install -Dm644 -t "$pkgdir/usr/share/doc/photon" README.md config.example.yaml service.example.yaml
+
+  local unit unit_dir="$pkgdir/usr/lib/systemd/system"
+  install -d "$unit_dir"
+  for unit in photon.service photon-admin.service; do
+    sed -e 's|^ExecStart=/usr/local/bin/|ExecStart=/usr/bin/|' \
+      -e '/^\[Service\]$/a Environment=PATH=/usr/lib/photon/bird:/usr/local/bin:/usr/bin' \
+      "$unit" > "$unit_dir/$unit"
+  done
+}
