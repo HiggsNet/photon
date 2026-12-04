@@ -69,6 +69,7 @@ type LinkInstance struct {
 	PathKey               string
 	TransportID           string
 	DesiredSpecHash       string
+	authRef               string
 	ActualState           string
 	InterfaceName         string
 	XFRMIfID              uint32
@@ -164,6 +165,7 @@ func NewLinkInstance(spec TransportLinkSpec, state string, now time.Time) LinkIn
 		PathKey:          spec.PathKey,
 		TransportID:      spec.TransportID,
 		DesiredSpecHash:  TransportLinkSpecHash(spec),
+		authRef:          spec.AuthRef,
 		ActualState:      state,
 		InterfaceName:    spec.InterfaceName,
 		XFRMIfID:         spec.XFRMIfID,
@@ -411,6 +413,26 @@ func ReconcileLinkInstances(in ReconcileInputs) ReconcileResult {
 			inst.LastTransition = now.Unix()
 			result.Instances[id] = inst
 			result.add(ReconcileActionTeardown, nil, &inst, "peer revoked")
+			continue
+		}
+		if point, ok := firstContactPoint(spec.ContactPoints); ok && point.dnsPending {
+			for _, sa := range in.SAs {
+				if !saMatchesDNSContact(sa, spec.LocalZone, spec.PeerZone, spec.TransportID, spec.XFRMIfID, point) {
+					continue
+				}
+				inst := existing
+				if !exists {
+					inst = NewLinkInstance(spec, LinkStateUp, now)
+				}
+				if inst.IKEName != spec.TransportID || inst.XFRMIfID != spec.XFRMIfID {
+					continue
+				}
+				inst.ActualState = LinkStateUp
+				inst.Endpoint = firstNonEmptyString(sa.RemoteEndpoint, sa.Endpoint)
+				result.Instances[id] = inst
+				result.add(ReconcileActionAdopt, &spec, &inst, "existing sa retained while waiting for dns")
+				break
+			}
 			continue
 		}
 		role := roleForSpec(id, spec, in.Roles)
@@ -821,6 +843,7 @@ func (r *ReconcileResult) reconcileSecondaryStandby(id string, spec TransportLin
 	inst.LastTransition = now.Unix()
 	inst.ActualState = LinkStateConfiguring
 	inst.DesiredSpecHash = TransportLinkSpecHash(spec)
+	inst.authRef = spec.AuthRef
 	r.Instances[id] = inst
 	takeoverSpec := spec
 	takeoverSpec.InitiatorRole = InitiatorRoleSecondaryTakeover
@@ -927,6 +950,7 @@ func (r *ReconcileResult) handleRotate(id string, spec TransportLinkSpec, existi
 				inst.Endpoint = contactEndpoint(point)
 			}
 			inst.DesiredSpecHash = TransportLinkSpecHash(spec)
+			inst.authRef = spec.AuthRef
 			inst.clearStaged(RotatePhaseIdle)
 			inst.FailureCount = 0
 			inst.BackoffUntil = 0

@@ -35,6 +35,7 @@ type Daemon struct {
 	State                  *State
 	linuxDriver            *photonlinux.LinuxDriver
 	ipsecDNSResolver       ipsec.DNSResolver
+	ipsecDNS               *ipsecDNSRefresh
 	ipsecInterfaceReader   func() ([]photonlinux.IPsecInterface, error)
 	ipsecContactQuality    map[zone.ZonePath]map[string]ipsecContactObservation
 	health                 *healthDriver
@@ -178,9 +179,6 @@ func newDaemon(config *appConfig, state *State, interval time.Duration, clock fu
 		health:             &healthDriver{spool: healthspool.New(spoolConfig)},
 		publishOnAdmission: gossip.AutoJoinPending(verified),
 	}
-	d.ipsecDNSResolver = ipsec.NewDNSFamilyHoldDownResolver(net.DefaultResolver, ipsec.DNSFamilyHoldDownOptions{
-		Now: d.now,
-	})
 	d.ipsecTakeoverNotBefore = d.now().Add(2 * time.Minute)
 	d.gossipDriver = corehost.NewGossipDriver(corehost.NewClock(d.now), corehost.DefaultEventBuffer, commonState, gossipDriverConfig(config, verified, logger))
 	return d
@@ -338,6 +336,11 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 	subsystemCtx, stopSubsystems := context.WithCancel(ctx)
 	stopIPsecEvents := d.startIPsecLifecycleEventWatcher(subsystemCtx)
+	var ipsecDNSUpdates <-chan struct{}
+	if d.linuxDriver != nil {
+		d.ipsecDNS = newIPsecDNSRefresh(subsystemCtx, d.ipsecDNSResolver, d.logDebug)
+		ipsecDNSUpdates = d.ipsecDNS.updates
+	}
 	var healthUpdates <-chan struct{}
 	if d.health != nil && d.health.Manager != nil {
 		healthUpdates = d.health.StartAsync(subsystemCtx)
@@ -349,6 +352,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 	defer func() {
 		stopSubsystems()
 		stopIPsecEvents()
+		if d.ipsecDNS != nil {
+			d.ipsecDNS.workers.Wait()
+			d.ipsecDNS = nil
+		}
 		if d.health != nil && d.health.Manager != nil {
 			d.health.WaitAsync()
 		}
@@ -446,6 +453,8 @@ func (d *Daemon) Run(ctx context.Context) error {
 			// Process this event first in the next batch, using the same
 			// reconcile and reply rules as events already queued.
 			pendingEvent = &event
+		case <-ipsecDNSUpdates:
+			d.ipsecDirty = true
 		case _, ok := <-healthUpdates:
 			if !ok {
 				healthUpdates = nil

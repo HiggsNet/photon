@@ -179,6 +179,7 @@ type AddressCandidate struct {
 	Reachability string
 	ExpiresAt    time.Time
 	RefreshAt    time.Time
+	dnsPending   bool
 }
 
 type PortAdvertisement struct {
@@ -208,6 +209,7 @@ type ContactPoint struct {
 	Failures     int
 	BackoffUntil time.Time
 	RankReason   string
+	dnsPending   bool
 }
 
 // SourcePeerOverride is a local planner source, never an address advertisement.
@@ -216,6 +218,8 @@ const SourcePeerOverride = "peer-override"
 type DNSResolver interface {
 	LookupIPAddr(context.Context, string) ([]net.IPAddr, error)
 }
+
+var ErrDNSPending = errors.New("DNS result pending")
 
 type ContactPointQuality struct {
 	Successes    int
@@ -231,6 +235,7 @@ type AddressCandidateOptions struct {
 	Now                 time.Time
 	ContactQuality      map[string]ContactPointQuality
 	EstablishedContacts map[string]bool
+	pendingDNSAddresses []string
 }
 
 func ParseProfileRecord(record *zone.Record) (*ProfileRecord, error) {
@@ -607,6 +612,16 @@ func ResolveAddressCandidates(ctx context.Context, record *AddressRecord, now ti
 			resolved, err := opts.DNSResolver.LookupIPAddr(ctx, address.Host)
 			if err != nil {
 				resolutionErrors = append(resolutionErrors, fmt.Errorf("resolve address %s host %q: %w", address.ID, address.Host, err))
+				if errors.Is(err, ErrDNSPending) {
+					for _, ip := range opts.pendingDNSAddresses {
+						family := inferIPFamily(ip)
+						if familyAllowed(family, addressFamilies(address)) {
+							candidate := newAddressCandidate(address, ip, family, expiresAt, refreshAt)
+							candidate.dnsPending = true
+							out = append(out, candidate)
+						}
+					}
+				}
 				continue
 			}
 			// Sort resolved IPs so family-redundant selection is deterministic
@@ -743,6 +758,7 @@ func contactPointsForAdvertisements(addressCandidates []AddressCandidate, portAd
 				IKEPort:      port.IKE.DialPort(),
 				NATTPort:     port.NATT.DialPort(),
 				ObservedPort: port.Observed,
+				dnsPending:   address.dnsPending,
 			})
 		}
 	}

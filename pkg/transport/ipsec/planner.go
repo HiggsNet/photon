@@ -2,6 +2,7 @@ package ipsec
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -32,6 +33,7 @@ const (
 	SkipRemotePolicy          = "remote_policy"
 	SkipMaxPeers              = "max_peers"
 	SkipPlannerError          = "planner_error"
+	SkipDNSPending            = "dns_pending"
 )
 
 type LinkPlannerOptions struct {
@@ -44,7 +46,9 @@ type LinkPlannerOptions struct {
 	ContactPointQuality map[zone.ZonePath]map[string]ContactPointQuality
 	ExcludedPeers       map[zone.ZonePath]string
 	EstablishedSAs      []SAState
+	ExistingInstances   map[string]LinkInstance
 	establishedByName   map[string][]SAState
+	establishedIPs      map[zone.ZonePath][]string
 }
 
 type LinkPlan struct {
@@ -75,9 +79,18 @@ func PlanTransportLinks(ctx context.Context, ns *zone.NetworkState, local zone.Z
 	localRecords, localRecordsErr := ExtractNodeRecords(ns, local, now)
 	// Index once per plan rather than scanning every peer's SAs for each address.
 	opts.establishedByName = make(map[string][]SAState)
+	opts.establishedIPs = make(map[zone.ZonePath][]string)
 	for _, sa := range opts.EstablishedSAs {
-		if sa.Established {
-			opts.establishedByName[sa.Name] = append(opts.establishedByName[sa.Name], sa)
+		if !sa.Established {
+			continue
+		}
+		opts.establishedByName[sa.Name] = append(opts.establishedByName[sa.Name], sa)
+		if sa.LocalIdentity == string(local) {
+			peer := zone.ZonePath(sa.RemoteIdentity)
+			host, _, err := net.SplitHostPort(firstNonEmptyString(sa.RemoteEndpoint, sa.Endpoint))
+			if err == nil && net.ParseIP(host) != nil && !slices.Contains(opts.establishedIPs[peer], host) {
+				opts.establishedIPs[peer] = append(opts.establishedIPs[peer], host)
+			}
 		}
 	}
 	peers := sortedZones(ns)
@@ -246,15 +259,19 @@ func planPeerLink(ctx context.Context, ns *zone.NetworkState, local, peer zone.Z
 	// roles (empty role) do not resolve remote contacts.
 	if role != "" {
 		candidateOpts := AddressCandidateOptions{
-			DNSResolver:       opts.DNSResolver,
-			SourceOrder:       group.AddressSourceOrder,
-			AllowedSources:    group.AddressSourceOrder,
-			AllowPrivateLocal: opts.AllowPrivateLocal,
-			Now:               now,
-			ContactQuality:    opts.ContactPointQuality[peer],
+			DNSResolver:         opts.DNSResolver,
+			SourceOrder:         group.AddressSourceOrder,
+			AllowedSources:      group.AddressSourceOrder,
+			AllowPrivateLocal:   opts.AllowPrivateLocal,
+			Now:                 now,
+			ContactQuality:      opts.ContactPointQuality[peer],
+			pendingDNSAddresses: opts.establishedIPs[peer],
 		}
 		allContacts, overrideDetail, err := resolvePeerContactPoints(ctx, records, override, group.AllowedAddressFamilies, now, candidateOpts)
 		if err != nil {
+			if errors.Is(err, ErrDNSPending) {
+				return nil, false, PlanSkip{GroupID: group.ID, Peer: peer, Reason: SkipDNSPending, Detail: err.Error()}, linkIndex, nil
+			}
 			return nil, false, PlanSkip{}, linkIndex, err
 		}
 		allContacts = filterContactPointsByFamily(allContacts, group.AllowedAddressFamilies)
@@ -273,8 +290,10 @@ func planPeerLink(ctx context.Context, ns *zone.NetworkState, local, peer zone.Z
 		// Retain a current-generation endpoint with an established SA. Only
 		// candidates still allowed by local policy and the signed record qualify.
 		established := map[string]bool{}
+		establishedPaths := map[string]bool{}
+		pendingPaths := map[string]ContactPoint{}
 		for _, point := range allContacts {
-			if !point.Current {
+			if !point.Current && !point.dnsPending {
 				continue
 			}
 			pathKey := DefaultPathKey
@@ -285,22 +304,50 @@ func planPeerLink(ctx context.Context, ns *zone.NetworkState, local, peer zone.Z
 			generation := runtimeGenerationForPortGeneration(point.Generation)
 			name := RuntimeConnectionID(linkID, generation, group.Provider)
 			ifID := RuntimeXFRMIfID(linkID, generation, group.Provider)
-			for _, sa := range opts.establishedByName[name] {
-				if !sa.Established || sa.LocalIdentity != string(local) || sa.RemoteIdentity != string(peer) || sa.XFRMIfID != ifID || sa.Name != name {
-					continue
-				}
-				host, port, err := net.SplitHostPort(firstNonEmptyString(sa.RemoteEndpoint, sa.Endpoint))
-				if err == nil && contactHostMatches(host, point) && portMatchesContactPoint(port, point) {
-					established[point.Key()] = true
+			if point.dnsPending {
+				if inst, exists := opts.ExistingInstances[linkID]; exists {
+					selected := inst.SelectedContact
+					if inst.IKEName != name || inst.authRef != records.Profile.TransportKeyFingerprint ||
+						selected.Host != point.Host || selected.Source != point.Source || selected.AddressID != point.AddressID {
+						continue
+					}
 				}
 			}
+			for _, sa := range opts.establishedByName[name] {
+				if !saMatchesDNSContact(sa, local, peer, name, ifID, point) {
+					continue
+				}
+				if point.dnsPending {
+					if _, exists := pendingPaths[pathKey]; !exists {
+						pendingPaths[pathKey] = point
+					}
+				} else {
+					established[point.Key()] = true
+					establishedPaths[pathKey] = true
+				}
+				break
+			}
 		}
+		allContacts = slices.DeleteFunc(allContacts, func(point ContactPoint) bool { return point.dnsPending })
 		contacts = SelectContactPointsWithOptions(allContacts, group.DefaultPathMode, AddressCandidateOptions{
 			SourceOrder:         group.AddressSourceOrder,
 			Now:                 now,
 			ContactQuality:      opts.ContactPointQuality[peer],
 			EstablishedContacts: established,
 		})
+		// A pending contact may preserve its authenticated SA on this path.
+		// It must never supply a dial target, even when another address is usable.
+		for pathKey, point := range pendingPaths {
+			if establishedPaths[pathKey] {
+				continue
+			}
+			if pathKey == DefaultPathKey {
+				contacts = []ContactPoint{point}
+				break
+			}
+			contacts = slices.DeleteFunc(contacts, func(candidate ContactPoint) bool { return candidate.Family == point.Family })
+			contacts = append(contacts, point)
+		}
 		if len(contacts) == 0 {
 			return nil, false, PlanSkip{GroupID: group.ID, Peer: peer, Reason: SkipNoContactPoints}, linkIndex, nil
 		}
@@ -409,6 +456,14 @@ func planPeerLink(ctx context.Context, ns *zone.NetworkState, local, peer zone.Z
 		return nil, false, PlanSkip{GroupID: group.ID, Peer: peer, Reason: SkipOverlayIntentMismatch, Detail: fmt.Sprintf("path_keys=%v", intent.PathKeys)}, linkIndex, nil
 	}
 	return specs, true, endpointSkip, nextIndex, nil
+}
+
+func saMatchesDNSContact(sa SAState, local, peer zone.ZonePath, name string, ifID uint32, point ContactPoint) bool {
+	if !sa.Established || sa.LocalIdentity != string(local) || sa.RemoteIdentity != string(peer) || sa.XFRMIfID != ifID || sa.Name != name {
+		return false
+	}
+	host, port, err := net.SplitHostPort(firstNonEmptyString(sa.RemoteEndpoint, sa.Endpoint))
+	return err == nil && contactHostMatches(host, point) && portMatchesContactPoint(port, point)
 }
 
 func newSpecForFamily(local, peer zone.ZonePath, group LinkGroupSpec, records *NodeRecords, contacts []ContactPoint, family string, linkIndex int) (TransportLinkSpec, error) {

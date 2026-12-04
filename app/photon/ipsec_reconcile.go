@@ -33,7 +33,6 @@ func (d *Daemon) reconcileIPsecLinks(ctx context.Context) error {
 		return nil
 	}
 	now := d.now()
-	dnsResolver := d.ipsecReconcileDNSResolver()
 	if d.linuxDriver == nil {
 		err := errors.New("linux driver is not configured")
 		d.recordIPsecReconcileError(now.Unix(), err)
@@ -52,6 +51,16 @@ func (d *Daemon) reconcileIPsecLinks(ctx context.Context) error {
 		d.recordIPsecReconcileError(now.Unix(), err)
 		return fmt.Errorf("list ipsec sas: %w", err)
 	}
+	var dnsResolver ipsec.DNSResolver
+	var dnsView *ipsecDNSView
+	if d.ipsecDNS != nil {
+		dnsView = d.ipsecDNS.view()
+		dnsResolver = dnsView
+	} else {
+		dnsResolver = d.ipsecReconcileDNSResolver()
+	}
+	// Working instances are reconstructed from trusted observations on restart.
+	instances, _ := d.linuxObservation.ipsecSnapshot()
 	plan := ipsec.LinkPlan{}
 	if len(groups) > 0 {
 		if err := d.reconcileTunnelPeerSuspensions(common, runtime, now); err != nil {
@@ -67,6 +76,7 @@ func (d *Daemon) reconcileIPsecLinks(ctx context.Context) error {
 			DNSResolver:         dnsResolver,
 			ContactPointQuality: d.buildIPsecContactPointQuality(verified, now),
 			EstablishedSAs:      sas,
+			ExistingInstances:   instances,
 			ExcludedPeers:       peerLifecycleExcludedPeers(runtime.SuspendedTunnelPeers),
 		})
 		if err != nil {
@@ -75,13 +85,12 @@ func (d *Daemon) reconcileIPsecLinks(ctx context.Context) error {
 		}
 		plan.Desired = photonlinux.InjectIPsecKeyMaterial(verified.Network, runtime.IPsecTransportKey, plan.Desired)
 	}
-	// Link instances are daemon working memory, not restart input. A fresh
-	// process starts empty and reconstructs usable current/previous generations
-	// from the connection, SA and XFRM observations below.
-	instances, _ := d.linuxObservation.ipsecSnapshot()
 	forceUpdates, err := ipsec.LocalAnnounceDNSForceUpdates(ctx, d.Config.IPsec.AnnounceDNSHosts(), d.Config.IPsec.AnnounceDNSReconnectAfter, plan.Desired, instances, sas, dnsResolver)
-	if err != nil {
+	if err != nil && !errors.Is(err, ipsec.ErrDNSPending) {
 		d.logWarn("ipsec", "local_announce_dns_check_failed", map[string]any{"error": err.Error()})
+	}
+	if dnsView != nil {
+		d.ipsecDNS.watch(dnsView.hosts)
 	}
 	d.logDebug("ipsec", "reconcile_observed", map[string]any{
 		"managed_zone": verified.ManagedZone.String(),

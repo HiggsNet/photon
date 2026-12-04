@@ -18,12 +18,16 @@ func LocalAnnounceDNSForceUpdates(ctx context.Context, hosts []string, reconnect
 		return nil, nil
 	}
 	resolved := make(map[netip.Addr]struct{})
+	var lookupErr error
 	for _, host := range hosts {
 		addresses, err := resolver.LookupIPAddr(ctx, host)
 		if err != nil {
 			// A partial answer set is unsafe: the current SA may correspond to
 			// the name that failed, so force no reconnect this round.
-			return nil, fmt.Errorf("resolve local announce DNS %q: %w", host, err)
+			if lookupErr == nil {
+				lookupErr = fmt.Errorf("resolve local announce DNS %q: %w", host, err)
+			}
+			continue
 		}
 		for _, address := range addresses {
 			if address.IP == nil {
@@ -33,6 +37,9 @@ func LocalAnnounceDNSForceUpdates(ctx context.Context, hosts []string, reconnect
 				resolved[addr.Unmap()] = struct{}{}
 			}
 		}
+	}
+	if lookupErr != nil {
+		return nil, lookupErr
 	}
 	if len(resolved) == 0 {
 		return nil, nil

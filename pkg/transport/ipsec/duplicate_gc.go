@@ -15,6 +15,9 @@ func PlanDuplicateSAGC(desired []TransportLinkSpec, instances map[string]LinkIns
 	var actions []ReconcileAction
 	for i := range desired {
 		spec := desired[i]
+		if point, ok := firstContactPoint(spec.ContactPoints); ok && point.dnsPending {
+			continue
+		}
 		id := LinkInstanceID(spec)
 		role := roleForSpec(id, spec, roles)
 		if role != InitiatorRolePrimary && role != InitiatorRoleSecondaryStandby {
