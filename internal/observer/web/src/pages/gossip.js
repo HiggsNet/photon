@@ -6,7 +6,7 @@ import { pageHeader, filterInput, emptyState, errorMsg } from '../components/car
 import { tableWrap } from '../components/table.js';
 import { kvTable } from '../components/kv.js';
 import { dot } from '../components/badge.js';
-import { directoryGroup, directoryGroups, directoryRow, renderInspector, renderInspectorLoading } from '../components/inspector.js';
+import { directoryRow, renderInspector, renderInspectorLoading, zoneDirectory, zoneLabel } from '../components/inspector.js';
 
 export const deps = ['/peers'];
 
@@ -14,16 +14,10 @@ function lastSuccess(peer) {
     return peer.last_sync_unix ? new Date(peer.last_sync_unix * 1000).toISOString().slice(0, 19) + 'Z' : 'never';
 }
 
-function parentZone(id) {
-    const separator = id.indexOf('.');
-    return separator > 0 ? id.slice(separator + 1) || '.' : '.';
-}
-
 function peerRow(peer, selected) {
     const status = peer.sync_status || 'unknown';
-    const name = peer.peer_id.split('.')[0] || peer.peer_id;
     return directoryRow(peer.peer_id, peer.peer_id, peer === selected, `
-        <span class="directory-name">${esc(name)}</span>
+        <span class="directory-name">${esc(zoneLabel(peer.peer_id))}</span>
         <span class="directory-status">${dot(status)}<span>${esc(status.replaceAll('_', ' '))}</span></span>
         <span class="directory-number">${peer.last_sync_unix ? relTime(peer.last_sync_unix) : 'Never'}</span>
     `);
@@ -108,8 +102,7 @@ export function render(container, route) {
         !filter || (p.peer_id || '').toLowerCase().includes(filter) || (p.source || '').toLowerCase().includes(filter));
     const requested = allPeers.find(p => p.peer_id === route.selected);
     const selected = requested || peers[0];
-    const list = directoryGroups(peers, p => parentZone(p.peer_id), (zone, group) =>
-        directoryGroup(zone === '.' ? 'Root zone' : zone, group.map(p => peerRow(p, selected)).join('')));
+    const list = zoneDirectory(peers, p => p.peer_id, group => group.map(p => peerRow(p, selected)).join(''));
     const selection = selected?.peer_id || '';
     renderInspector(container, route, {
         header, columns: ['Peer', 'Status', 'Last sync'], list, empty: 'No peers match',

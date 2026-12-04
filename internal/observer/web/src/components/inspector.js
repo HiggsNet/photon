@@ -23,12 +23,21 @@ export function directoryGroup(name, rows, secondary = '') {
     </section>`;
 }
 
+export function zoneDirectory(items, zoneOf, renderRows) {
+    return directoryGroups(items, item => {
+        const zone = zoneOf(item);
+        if (!zone) return '';
+        const separator = zone.indexOf('.');
+        return separator > 0 ? zone.slice(separator + 1) || '.' : '.';
+    }, (zone, group) => directoryGroup(zone === '.' ? 'Root zone' : zone || 'Unknown zone', renderRows(group)));
+}
+
 export function linkPeerKey(link) {
     return link.peer_zone || link.id || link.health?.instance_id || '';
 }
 
 export function linkDirectory(links, renderRows) {
-    return directoryGroups(links, linkPeerKey, (_key, items) => {
+    return zoneDirectory(links, link => link.peer_zone, peers => directoryGroups(peers, linkPeerKey, (_key, items) => {
         const groups = groupBy(items, link => link.group_id || '');
         const rows = Array.from(groups, ([group, members]) => renderRows(members, groups.size > 1 ? group : '')).flat();
         const zone = items[0].peer_zone || '–';
@@ -36,10 +45,14 @@ export function linkDirectory(links, renderRows) {
             ? rows.map(({label}) => `<small class="directory-name" title="${esc(label)}">${esc(label)}</small>`).join('')
             : '';
         return `<div class="directory-peer" style="--peer-rows:${rows.length}">
-            <div class="directory-peer-zone"><span class="directory-name" title="${esc(zone)}">${esc(zone)}</span>${labels}</div>
+            <div class="directory-peer-zone"><span class="directory-name" title="${esc(zone)}">${esc(zoneLabel(zone))}</span>${labels}</div>
             <div class="directory-peer-rows">${rows.map(({cells}) => `<div class="directory-row">${cells}</div>`).join('')}</div>
         </div>`;
-    });
+    }));
+}
+
+export function zoneLabel(zone) {
+    return zone.split('.')[0] || zone;
 }
 
 export function directoryRow(key, label, selected, cells) {
