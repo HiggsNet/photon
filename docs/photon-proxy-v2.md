@@ -6,8 +6,9 @@ the originating Client. For example, `less@h26,child/truenas@h2p` reaches Less
 over public IPv6, then Child's `truenas` Exit over Photon Mesh. The first release
 supports TrustTunnel HTTP/2 for TCP streams and UDP datagrams.
 
-See the [Android proxy client design](photon-android-proxy.md) for public first
-hops and on-demand discovery from Gossip.
+See the [Android client implementation design](photon-android-proxy.md) for
+native Gossip auto-join and identity publication, public first hops, and the
+in-process FlClash outbound.
 
 ## Photon Windows
 

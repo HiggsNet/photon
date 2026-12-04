@@ -377,6 +377,8 @@ auto-join 节点收到配置中 bootstrap 的 UDP `PONG` 后，通过 `photon-go
 
 首次入网至少需要一个支持该协议、TCP 可达且已经收到新节点委派的 bootstrap。已有授权的节点继续使用兼容传输。常规连接状态仅在内存，`photon debug peer <peer-id>` 可查看连接方向、地址、状态、重试和最近一次拉取使用的传输。入网期间的 TCP 对象拉取显示为 `tcp-long-bootstrap`。
 
+[Android 客户端实施设计](../photon-android-proxy.md)复用上述 auto-join 与双向交换。手动发布代理身份时，手机先建立普通 `+catalog` 会话，再发携带新摘要的 UDP `PING`，由 bootstrap 沿这条 TCP 会话反向拉取手机的 Zone 快照。
+
 ### 5.2 UDP Chunk Fallback（兜底路径）
 
 当 TCP object pull 因超时或网络不可达而失败时，接收方请求 UDP chunk fallback。本机队列、并发或 quota 不足，以及协议响应错误和取消，直接结束本轮并退避，不触发另一次 UDP bulk transfer：
