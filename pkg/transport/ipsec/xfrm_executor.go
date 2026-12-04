@@ -212,7 +212,9 @@ func (d SystemXFRMDriver) FilterSAsWithMissingLinks(ctx context.Context, desired
 		missing map[string]TransportLinkSpec
 	}
 	result, err := executeXFRM(ctx, d, "filter interfaces", func(ctx context.Context, raw SystemXFRMDriver) (observation, error) {
-		filtered, missing, err := raw.filterSAsWithMissingLinks(ctx, desired, sas)
+		filtered, missing, err := FilterSAsByXFRMLinks(desired, sas, func(spec TransportLinkSpec) (XFRMLinkState, error) {
+			return raw.InspectLink(ctx, spec)
+		})
 		return observation{filtered, missing}, err
 	})
 	return result.sas, result.missing, err

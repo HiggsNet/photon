@@ -35,6 +35,7 @@ type batchObservedIPsecDriver struct {
 	batchErr           error
 	batchCalls         int
 	inspectCalls       int
+	filterCalls        int
 	observedEnsureCall int
 }
 
@@ -54,6 +55,11 @@ func (d *batchObservedIPsecDriver) InspectLinks(_ context.Context, specs []ipsec
 func (d *batchObservedIPsecDriver) InspectLink(ctx context.Context, spec ipsec.TransportLinkSpec) (ipsec.XFRMLinkState, error) {
 	d.inspectCalls++
 	return d.observedXFRMDriver.InspectLink(ctx, spec)
+}
+
+func (d *batchObservedIPsecDriver) FilterSAsWithMissingLinks(_ context.Context, _ []ipsec.TransportLinkSpec, sas []ipsec.SAState) ([]ipsec.SAState, map[string]ipsec.TransportLinkSpec, error) {
+	d.filterCalls++
+	return sas, nil, nil
 }
 
 func (d *batchObservedIPsecDriver) EnsureObservedInterfaces(context.Context, []ipsec.XFRMObservedInterface) error {
@@ -136,6 +142,48 @@ func TestXFRMReconcileFallsBackWhenBatchObservationFails(t *testing.T) {
 	}
 	if driver.inspectCalls == 0 {
 		t.Fatal("fallback did not use per-interface inspection")
+	}
+	if _, _, _, err := platformDriver.FilterSAsWithMissingXFRMLinks(t.Context(), []ipsec.TransportLinkSpec{spec}, nil, nil, observed); err != nil {
+		t.Fatalf("cold-start fallback filter: %v", err)
+	}
+	if driver.filterCalls != 1 {
+		t.Fatalf("cold-start fallback filter calls = %d, want 1", driver.filterCalls)
+	}
+}
+
+func TestXFRMReconcileColdStartReusesBatchObservation(t *testing.T) {
+	present := ipsec.TransportLinkSpec{
+		TransportID: "ipsec-present", InterfaceName: "phx1", NetNS: "photon",
+		XFRMIfID: 1, LocalTunnelAddr: netip.MustParseAddr("fe80::1"),
+	}
+	absent := ipsec.TransportLinkSpec{
+		TransportID: "ipsec-absent", InterfaceName: "phx2", NetNS: "photon",
+		XFRMIfID: 2, LocalTunnelAddr: netip.MustParseAddr("fe80::2"),
+	}
+	desired := []ipsec.TransportLinkSpec{present, absent}
+	driver := &batchObservedIPsecDriver{}
+	platform := mustNewLinuxDriver(t, LinuxDriverOptions{IPsecDriver: driver, XFRMDriver: driver})
+	observed, err := platform.ObserveXFRMLinks(t.Context(), desired, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Forwarding drift is handled by interface maintenance after adoption.
+	presentState := observed.links[xfrmObservationKey(present)]
+	presentState.InterfaceForwarding = false
+	observed.links[xfrmObservationKey(present)] = presentState
+	observed.links[xfrmObservationKey(absent)] = ipsec.XFRMLinkState{NamespaceExists: true}
+	sas := []ipsec.SAState{{Name: present.TransportID}, {XFRMIfID: absent.XFRMIfID}}
+
+	filtered, missing, missingDesired, err := platform.FilterSAsWithMissingXFRMLinks(t.Context(), desired, nil, sas, observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if driver.batchCalls != 1 || driver.inspectCalls != 0 || driver.filterCalls != 0 {
+		t.Fatalf("query calls: batch=%d, individual=%d, fallback filter=%d", driver.batchCalls, driver.inspectCalls, driver.filterCalls)
+	}
+	if len(filtered) != 1 || filtered[0].Name != present.TransportID || len(missing) != 1 ||
+		missing[ipsec.LinkInstanceID(absent)].InterfaceName != absent.InterfaceName || len(missingDesired) != 0 {
+		t.Fatalf("filtered SAs=%+v, missing=%+v, missing desired=%+v", filtered, missing, missingDesired)
 	}
 }
 

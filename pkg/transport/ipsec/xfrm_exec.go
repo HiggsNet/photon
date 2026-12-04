@@ -196,13 +196,15 @@ func (d SystemXFRMDriver) inspectLink(ctx context.Context, spec TransportLinkSpe
 	return state, nil
 }
 
-func (d SystemXFRMDriver) filterSAsWithMissingLinks(ctx context.Context, desired []TransportLinkSpec, sas []SAState) ([]SAState, map[string]TransportLinkSpec, error) {
+// FilterSAsByXFRMLinks filters SAs using the link state returned by inspect.
+// It compacts sas in place when links are missing.
+func FilterSAsByXFRMLinks(desired []TransportLinkSpec, sas []SAState, inspect func(TransportLinkSpec) (XFRMLinkState, error)) ([]SAState, map[string]TransportLinkSpec, error) {
 	if len(desired) == 0 {
 		return sas, nil, nil
 	}
 	missing := make(map[string]TransportLinkSpec)
 	for _, spec := range desired {
-		state, err := d.InspectLink(ctx, spec)
+		state, err := inspect(spec)
 		if err != nil {
 			return nil, nil, err
 		}

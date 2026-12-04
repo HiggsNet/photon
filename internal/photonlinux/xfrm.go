@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 
 	transportipsec "github.com/HiggsNet/photon/pkg/transport/ipsec"
@@ -82,14 +83,28 @@ func (r *LinuxDriver) ObserveXFRMLinks(ctx context.Context, desired []transporti
 
 func (r *LinuxDriver) FilterSAsWithMissingXFRMLinks(ctx context.Context, desired []transportipsec.TransportLinkSpec, instances map[string]transportipsec.LinkInstance, sas []transportipsec.SAState, observed *XFRMObservations) ([]transportipsec.SAState, map[string]transportipsec.TransportLinkSpec, map[string]bool, error) {
 	driver := r.xfrmDriver
-	if inspector, ok := driver.(transportipsec.XFRMLinkInspector); ok && len(instances) > 0 {
+	inspector, canInspect := driver.(transportipsec.XFRMLinkInspector)
+	if canInspect && len(instances) > 0 {
 		return filterSAsWithMissingRuntimeLinks(ctx, inspector, desired, instances, sas, observed, r.logger)
 	}
 	filter, ok := driver.(transportipsec.XFRMSAFilter)
 	if !ok {
 		return sas, nil, nil, nil
 	}
-	filtered, missing, err := filter.FilterSAsWithMissingLinks(ctx, desired, sas)
+	var (
+		filtered []transportipsec.SAState
+		missing  map[string]transportipsec.TransportLinkSpec
+		err      error
+	)
+	if canInspect && observed != nil {
+		// Before the first adoption, use the startup filter's checks with the
+		// current observation. Forwarding drift is handled during maintenance.
+		filtered, missing, err = transportipsec.FilterSAsByXFRMLinks(desired, slices.Clone(sas), func(spec transportipsec.TransportLinkSpec) (transportipsec.XFRMLinkState, error) {
+			return inspectXFRMLink(ctx, inspector, observed, spec)
+		})
+	} else {
+		filtered, missing, err = filter.FilterSAsWithMissingLinks(ctx, desired, sas)
+	}
 	if err != nil {
 		return nil, nil, nil, err
 	}
