@@ -90,6 +90,9 @@ func TestUpstreamRoutingDryRunSmoke(t *testing.T) {
 	if !fakeVM.ensureCalled {
 		t.Error("vethManager.EnsureVethPair was not called during reconcile")
 	}
+	if fakeVM.ensureSpec.MeshNetns != "photontesth2" || !fakeVM.ensureSpec.CreateMeshNetns {
+		t.Fatalf("veth should create the configured mesh netns: %+v", fakeVM.ensureSpec)
+	}
 	if fakeVM.ensureSpec.MeshInterface != "phv2host" || fakeVM.ensureSpec.PeerInterface != "phv2mesh" {
 		t.Fatalf("veth interfaces = %q/%q", fakeVM.ensureSpec.MeshInterface, fakeVM.ensureSpec.PeerInterface)
 	}

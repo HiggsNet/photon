@@ -27,6 +27,8 @@ type VethSpec struct {
 
 	// MeshNetns is the named netns where the mesh endpoint lives.
 	MeshNetns string
+	// CreateMeshNetns allows creating the named mesh netns before the pair.
+	CreateMeshNetns bool
 
 	// PeerNetns is the named netns for the peer endpoint. Empty = init netns.
 	PeerNetns string
@@ -66,6 +68,11 @@ var _ VethManager = (*ExecVethManager)(nil)
 func (m *ExecVethManager) EnsureVethPair(ctx context.Context, spec VethSpec) error {
 	if handled, err := m.ensureObservedVethPair(ctx, spec); handled {
 		return err
+	}
+	if spec.CreateMeshNetns {
+		if err := ensureNamedNetNSWithRunner(ctx, spec.MeshNetns, m.runner); err != nil {
+			return fmt.Errorf("ensure netns %q before creating veth: %w", spec.MeshNetns, err)
+		}
 	}
 	return m.ensureVethPairLegacy(ctx, spec)
 }

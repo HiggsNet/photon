@@ -510,32 +510,14 @@ func TestDaemonBIRDUpstreamRootSmoke(t *testing.T) {
 		_ = exec.Command("ip", "link", "del", peerIface).Run()
 	})
 
-	// Create netns.
-	if err := exec.CommandContext(ctx, "ip", "netns", "add", nsName).Run(); err != nil {
-		t.Fatalf("ip netns add %s: %v", nsName, err)
-	}
-	if err := exec.CommandContext(ctx, "ip", "netns", "exec", nsName, "ip", "link", "set", "lo", "up").Run(); err != nil {
-		t.Fatalf("set lo up: %v", err)
-	}
-
-	// Create veth pair: peerIface stays in host ns, upstreamIface goes to netns.
-	if err := exec.CommandContext(ctx, "ip", "link", "add", peerIface, "type", "veth", "peer", "name", upstreamIface).Run(); err != nil {
-		t.Fatalf("create veth pair: %v", err)
-	}
-	_ = exec.CommandContext(ctx, "ip", "link", "set", upstreamIface, "netns", nsName).Run()
-	_ = exec.CommandContext(ctx, "ip", "addr", "add", "169.254.0.1/30", "dev", peerIface).Run()
-	_ = exec.CommandContext(ctx, "ip", "link", "set", peerIface, "up").Run()
-	_ = exec.CommandContext(ctx, "ip", "netns", "exec", nsName, "ip", "addr", "add", "169.254.0.2/30", "dev", upstreamIface).Run()
-	_ = exec.CommandContext(ctx, "ip", "netns", "exec", nsName, "ip", "link", "set", upstreamIface, "up").Run()
-
-	// Build minimal state.
+	// Start with no namespace, upstream veth, or IPsec links.
 	verified, checkpoint, runtime, syncConfig, _ := buildDryRunSmokeOwners(t)
 
 	appConfig := defaultAppConfig()
 	appConfig.DataDir = dataDir
 	appConfig.Netns = photonlinux.NetNSConfig{
 		Names: map[string]ipsec.NetNSSpec{
-			nsName: {Kind: ipsec.NetNSName, Name: nsName, Create: false},
+			nsName: {Kind: ipsec.NetNSName, Name: nsName, Create: true},
 		},
 	}
 	routingYAML := []photonlinux.RoutingInstanceYAML{{
@@ -545,14 +527,14 @@ func TestDaemonBIRDUpstreamRootSmoke(t *testing.T) {
 		Mode:         ipsec.RoutingModeManaged,
 		InterfacePat: "phx*",
 		Upstream: &photonlinux.UpstreamConfigYAML{
-			Enabled:    boolPtr(true),
-			CreateVeth: boolPtr(false), // already created manually
+			Enabled: boolPtr(true),
 			Mesh: photonlinux.UpstreamEndpointYAML{
 				Interface: upstreamIface,
 				IPv4LL:    "169.254.0.2/30",
 			},
 			External: photonlinux.UpstreamEndpointYAML{
 				Interface: peerIface,
+				IPv4LL:    "169.254.0.1/30",
 			},
 		},
 	}}
@@ -576,6 +558,12 @@ func TestDaemonBIRDUpstreamRootSmoke(t *testing.T) {
 	// Run routing reconcile.
 	if err := service.reconcileRouting(ctx); err != nil {
 		t.Fatalf("reconcileRouting: %v", err)
+	}
+	if out, err := exec.CommandContext(ctx, "ip", "-n", nsName, "link", "show", "dev", upstreamIface).CombinedOutput(); err != nil {
+		t.Fatalf("find mesh veth in %s: %v\n%s", nsName, err, out)
+	}
+	if out, err := exec.CommandContext(ctx, "ip", "link", "show", "dev", peerIface).CombinedOutput(); err != nil {
+		t.Fatalf("find host veth: %v\n%s", err, out)
 	}
 
 	// Read generated config and verify upstream interface block.

@@ -487,6 +487,9 @@ func ensureNamedNetNSWithRunner(
 	if name == "" {
 		return errors.New("netns name is empty")
 	}
+	if _, err := os.Stat(filepath.Join("/var/run/netns", name)); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	cmd := runner(ctx, "ip", "netns", "add", name)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

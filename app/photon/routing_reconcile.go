@@ -154,6 +154,7 @@ func (d *Daemon) reconcileRoutingForInstance(ctx context.Context, verified *core
 	if inst.Upstream != nil && inst.Upstream.Enabled && inst.Upstream.CreateVeth {
 		vspec := inst.Upstream.Veth
 		vspec.MeshNetns = netnsName
+		vspec.CreateMeshNetns = spec.NetNS.Kind == ipsec.NetNSName && spec.NetNS.Create
 		if err := func() error {
 			d.linuxObservation.setOperationPhase("veth")
 			defer d.gossipDriver.LogSlowOperation("routing", "routing_veth", time.Now(), d.gossipDriver.PendingEventCount())

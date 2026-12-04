@@ -14,7 +14,7 @@ type vethRecordedCommand struct {
 	args []string
 }
 
-func TestExecVethManagerSetsForwardingOnNewVethPair(t *testing.T) {
+func TestExecVethManagerCreatesMeshNetnsAndSetsForwardingOnNewVethPair(t *testing.T) {
 	var commands []vethRecordedCommand
 	m := &ExecVethManager{
 		runner: func(_ context.Context, name string, args ...string) *exec.Cmd {
@@ -27,12 +27,12 @@ func TestExecVethManagerSetsForwardingOnNewVethPair(t *testing.T) {
 	}
 
 	spec := VethSpec{
-		MeshInterface: "phvmesh",
-		PeerInterface: "phvpeer",
-		MeshNetns:     "mesh-ns",
-		PeerNetns:     "",
-		MeshIPv4LL:    "169.254.1.1/30",
-		PeerIPv4LL:    "169.254.1.2/30",
+		MeshInterface:   "phvmesh",
+		PeerInterface:   "phvpeer",
+		MeshNetns:       "mesh-ns",
+		CreateMeshNetns: true,
+		MeshIPv4LL:      "169.254.1.1/30",
+		PeerIPv4LL:      "169.254.1.2/30",
 	}
 	if err := m.EnsureVethPair(context.Background(), spec); err != nil {
 		t.Fatalf("EnsureVethPair: %v", err)
@@ -41,6 +41,7 @@ func TestExecVethManagerSetsForwardingOnNewVethPair(t *testing.T) {
 	got := vethCommandStrings(commands)
 	want := []string{
 		"ip netns exec mesh-ns ip -j addr show dev phvmesh",
+		"ip netns add mesh-ns",
 		"ip netns exec mesh-ns ip link show phvmesh",
 		"ip netns exec mesh-ns ip link add phvmesh type veth peer name phvpeer",
 		"ip netns exec mesh-ns ip link set phvmesh addrgenmode none",
@@ -59,6 +60,28 @@ func TestExecVethManagerSetsForwardingOnNewVethPair(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("commands:\n got %#v\nwant %#v", got, want)
+	}
+}
+
+func TestExecVethManagerStopsWhenMeshNetnsCreationFails(t *testing.T) {
+	m := &ExecVethManager{
+		runner: func(ctx context.Context, name string, args ...string) *exec.Cmd {
+			switch strings.Join(args, " ") {
+			case "netns exec mesh-ns ip -j addr show dev phvmesh":
+				return exec.CommandContext(ctx, "false")
+			case "netns add mesh-ns":
+				return exec.CommandContext(ctx, "sh", "-c", `echo 'Operation not permitted' >&2; exit 1`)
+			default:
+				t.Fatalf("unexpected command after missing namespace: %s %v", name, args)
+				return nil
+			}
+		},
+	}
+	err := m.EnsureVethPair(t.Context(), VethSpec{
+		MeshInterface: "phvmesh", PeerInterface: "phvpeer", MeshNetns: "mesh-ns", CreateMeshNetns: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), `ensure netns "mesh-ns" before creating veth`) || !strings.Contains(err.Error(), "Operation not permitted") {
+		t.Fatalf("EnsureVethPair error = %v, want namespace creation failure", err)
 	}
 }
 
