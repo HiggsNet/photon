@@ -203,18 +203,19 @@ func (p *tcpTransport) exchangeBootstrap(ctx context.Context, session *tcpSessio
 		session.close(err)
 		return nil, result, err
 	}
-	if request.Type != gossip.ObjectPullCatalogPage {
+	accountQuota := request.Type != gossip.ObjectPullCatalogPage || p.short.config.PaceQuota
+	if accountQuota {
 		payload, err := gossip.EncodeObjectPullRequest(request)
 		if err != nil {
 			return nil, result, err
 		}
-		if err := p.short.allowQuota(session.peer, int64(len(payload)), time.Now()); err != nil {
+		if err := p.short.accountRequest(ctx, session.peer, int64(len(payload)), time.Now()); err != nil {
 			return nil, result, err
 		}
 	}
 	reply, err := session.exchange(ctx, request, idleBudget)
-	if err == nil && request.Type != gossip.ObjectPullCatalogPage {
-		err = p.short.accountResponse(session.peer, reply, &result, time.Now())
+	if err == nil && accountQuota {
+		err = p.short.accountResponse(ctx, session.peer, reply, &result, time.Now())
 	}
 	return reply, result, err
 }

@@ -1,11 +1,29 @@
 package gossip
 
 import (
+	"context"
 	"errors"
 	"math"
 	"testing"
 	"time"
 )
+
+func TestPeerQuotaWaitRespectsDeadlineAndBurst(t *testing.T) {
+	q := NewPeerQuotas(QuotaConfig{ObjectRate: 1, ObjectBurst: 1})
+	if err := q.Allow("p", 0, 1, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := q.Wait(ctx, "p", 0, 2); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("Wait(over burst) = %v, want ErrQuotaExceeded", err)
+	}
+	wait, stop := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer stop()
+	if err := q.Wait(wait, "p", 0, 1); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Wait(empty bucket) = %v, want DeadlineExceeded", err)
+	}
+}
 
 func TestPeerQuotaPreservesFractionAcrossChecks(t *testing.T) {
 	for _, step := range []time.Duration{time.Millisecond, 5 * time.Millisecond, 10 * time.Millisecond} {

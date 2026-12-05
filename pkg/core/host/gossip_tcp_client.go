@@ -58,6 +58,8 @@ type TCPClientConfig struct {
 	Discovery func(peerID string) GossipDiscoveryInput
 	Now       func() time.Time
 	Quota     gossip.QuotaConfig
+	// PaceQuota lets a bounded sync wait for quota instead of failing on bursts.
+	PaceQuota bool
 }
 
 // TCPObjectPullClient exchanges short TCP requests without starting workers.
@@ -114,7 +116,11 @@ func (tcp *tcpTransport) exchangeTCP(ctx context.Context, peer string, request *
 	}
 	if request.Type == gossip.ObjectPullCatalogPage {
 		reply, addr, path, err := tcp.exchangeLong(ctx, peer, request, len(request.Cursor)+32, idleBudget)
-		return reply, tcpExchangeResult{addr: addr, path: path}, err
+		result := tcpExchangeResult{addr: addr, path: path}
+		if err == nil && path != "" && tcp.short.config.PaceQuota {
+			err = tcp.short.accountResponse(ctx, peer, reply, &result, time.Now())
+		}
+		return reply, result, err
 	}
 	client := tcp.short
 	size, err := client.requestSize(request)
@@ -125,7 +131,7 @@ func (tcp *tcpTransport) exchangeTCP(ctx context.Context, peer string, request *
 	if path != "" {
 		result := tcpExchangeResult{addr: addr, path: path}
 		if err == nil {
-			err = client.accountResponse(peer, reply, &result, client.config.Now())
+			err = client.accountResponse(ctx, peer, reply, &result, client.config.Now())
 		}
 		result.unreachable = isGossipObjectPullUnreachable(err) && !errors.Is(err, errTCPObjectPullAuthentication)
 		return reply, result, err
@@ -147,7 +153,7 @@ func (client *TCPObjectPullClient) exchangeShort(ctx context.Context, peer strin
 	}
 	result := tcpExchangeResult{path: "tcp-short"}
 	reply, err := tryTCPAddresses(ctx, client.peers, peer, addresses, now, func(attempt context.Context, addr string) (*gossip.ObjectPullResponse, error) {
-		if err := client.allowQuota(peer, int64(requestBytes), now()); err != nil {
+		if err := client.accountRequest(attempt, peer, int64(requestBytes), now()); err != nil {
 			return nil, err
 		}
 		result.addr = addr
@@ -164,7 +170,7 @@ func (client *TCPObjectPullClient) exchangeShort(ctx context.Context, peer strin
 		result.unreachable = isGossipObjectPullUnreachable(err)
 		return nil, result, err
 	}
-	err = client.accountResponse(peer, reply, &result, now())
+	err = client.accountResponse(ctx, peer, reply, &result, now())
 	return reply, result, err
 }
 
@@ -194,17 +200,25 @@ func tryTCPAddresses[T any](ctx context.Context, peers *peerTable, peer string, 
 	return result, err
 }
 
-func (client *TCPObjectPullClient) allowQuota(peerID string, bytes int64, now time.Time) error {
+func (client *TCPObjectPullClient) accountRequest(ctx context.Context, peerID string, bytes int64, now time.Time) error {
+	if client.config.PaceQuota {
+		// Reserve both object charges before writing, so a completed response
+		// cannot exhaust the object allowance while another request is in flight.
+		return client.quotas.Wait(ctx, peerID, bytes, 2)
+	}
 	return client.quotas.Allow(peerID, bytes, 1, now)
 }
 
-func (client *TCPObjectPullClient) accountResponse(peer string, response *gossip.ObjectPullResponse, result *tcpExchangeResult, now time.Time) error {
+func (client *TCPObjectPullClient) accountResponse(ctx context.Context, peer string, response *gossip.ObjectPullResponse, result *tcpExchangeResult, now time.Time) error {
 	var quotaBytes int
 	if response != nil {
 		result.bytes += response.FrameBytes
 		quotaBytes = response.QuotaBytes
 	}
-	return client.allowQuota(peer, int64(quotaBytes), now)
+	if client.config.PaceQuota {
+		return client.quotas.Wait(ctx, peer, int64(quotaBytes), 0)
+	}
+	return client.quotas.Allow(peer, int64(quotaBytes), 1, now)
 }
 
 func isGossipObjectPullUnreachable(err error) bool {

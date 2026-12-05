@@ -1,7 +1,9 @@
 package gossip
 
 import (
+	"context"
 	"errors"
+	"math"
 	"math/bits"
 	"sync"
 	"time"
@@ -133,6 +135,32 @@ func (pq *PeerQuotas) Allow(peerID string, bytes int64, objects int64, now time.
 	bucket.bytes -= bytes
 	bucket.objects -= objects
 	return nil
+}
+
+// Wait consumes quota when it becomes available or the context ends.
+// Requests that cannot fit in a full bucket fail immediately.
+func (pq *PeerQuotas) Wait(ctx context.Context, peerID string, bytes, objects int64) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := pq.Allow(peerID, bytes, objects, time.Now())
+		var quota *QuotaExceededError
+		if !errors.As(err, &quota) || bytes > quota.ByteBurst || objects > quota.ObjectBurst {
+			return err
+		}
+		byteWait := float64(bytes-quota.AvailableBytes) / float64(quota.ByteRate)
+		objectWait := float64(objects-quota.AvailableObjects) / float64(quota.ObjectRate)
+		// Bound the duration conversion even for very large configured bursts.
+		delay := time.Duration(math.Ceil(min(max(byteWait, objectWait), 1) * float64(time.Second)))
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 func (pq *PeerQuotas) pruneExpired(now time.Time) {

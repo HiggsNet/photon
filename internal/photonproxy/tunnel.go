@@ -77,6 +77,7 @@ func (c *tunnelClient) closeIdleConnections() {
 type tunnelStream struct {
 	io.ReadCloser
 	*io.PipeWriter
+	ctx     context.Context
 	cancel  context.CancelFunc
 	closeIO func() error
 }
@@ -122,7 +123,7 @@ func (c *tunnelClient) connect(ctx context.Context, target string, headers http.
 		// CONNECT streams can be idle in both directions when authorization is
 		// revoked. Close both halves explicitly to unblock any pending reads.
 		context.AfterFunc(ctx, func() { _ = closeIO() })
-		return &tunnelStream{ReadCloser: response.Body, PipeWriter: writer, cancel: cancel, closeIO: closeIO}, nil
+		return &tunnelStream{ReadCloser: response.Body, PipeWriter: writer, ctx: ctx, cancel: cancel, closeIO: closeIO}, nil
 	}
 	cancel()
 	_ = writer.Close()

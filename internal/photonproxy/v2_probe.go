@@ -44,6 +44,9 @@ type v2ProbeResult struct {
 	DownloadMbps float64 `json:"download_mbps,omitempty"`
 }
 
+// V2ProbeResult reports the elapsed time and outcome of a route probe.
+type V2ProbeResult = v2ProbeResult
+
 func (r v2ProbeRequest) timeout(saved bool) (time.Duration, error) {
 	if r.Kind == "" {
 		return v2QuickTimeout, nil
@@ -78,6 +81,11 @@ func probeV2(ctx context.Context, opener tunnelOpener, request v2ProbeRequest) v
 	default:
 		err = fmt.Errorf("unknown probe preset %q", request.Kind)
 	}
+	result.finish(ctx, start, err)
+	return result
+}
+
+func (result *v2ProbeResult) finish(ctx context.Context, start time.Time, err error) {
 	result.OK = err == nil
 	result.ElapsedMS = time.Since(start).Milliseconds()
 	if err != nil {
@@ -90,7 +98,6 @@ func probeV2(ctx context.Context, opener tunnelOpener, request v2ProbeRequest) v
 			result.FailedHop = &hop.index
 		}
 	}
-	return result
 }
 
 func probeV2Target(ctx context.Context, opener tunnelOpener, protocol, target string) error {
@@ -121,6 +128,16 @@ func probeV2Target(ctx context.Context, opener tunnelOpener, protocol, target st
 // Only the saved route's opener dials the target. Verify the public site's
 // TLS identity and read the expected response without following redirects.
 func probeV2HTTPS(ctx context.Context, opener tunnelOpener, url string, status int, size int64, config *tls.Config, result *v2ProbeResult) error {
+	return probeV2HTTPSOverDial(ctx, func(ctx context.Context, target string) (net.Conn, error) {
+		stream, err := opener.open(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		return tunnelStreamConn(ctx, stream, nil), nil
+	}, url, status, size, config, result)
+}
+
+func probeV2HTTPSOverDial(ctx context.Context, dial func(context.Context, string) (net.Conn, error), url string, status int, size int64, config *tls.Config, result *v2ProbeResult) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
@@ -135,12 +152,13 @@ func probeV2HTTPS(ctx context.Context, opener tunnelOpener, url string, status i
 		port = "443"
 	}
 	host := request.URL.Hostname()
-	stream, err := opener.open(ctx, net.JoinHostPort(host, port))
+	conn, err := dial(ctx, net.JoinHostPort(host, port))
 	if err != nil {
 		return err
 	}
-	conn := tunnelStreamConn(ctx, stream, nil)
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 	if config == nil {
 		config = &tls.Config{MinVersion: tls.VersionTLS12}
 	} else {

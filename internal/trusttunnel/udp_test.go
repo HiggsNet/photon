@@ -1,10 +1,15 @@
 package trusttunnel
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/hex"
+	"errors"
+	"net"
 	"net/netip"
+	"os"
 	"testing"
+	"time"
 )
 
 func TestUDPWireFormat(t *testing.T) {
@@ -36,5 +41,45 @@ func TestUDPWireFormat(t *testing.T) {
 	}
 	if _, err := ReadRequest(bytes.NewReader([]byte{0xff, 0xff, 0xff, 0xff})); err == nil {
 		t.Fatal("oversize frame was accepted")
+	}
+}
+
+func TestBufferedResponseRetainsPartialFrameAfterDeadline(t *testing.T) {
+	packet := Datagram{
+		Source: netip.MustParseAddrPort("192.0.2.1:53"), Destination: netip.MustParseAddrPort("127.0.0.1:1"),
+		Payload: []byte("reply"),
+	}
+	var wire bytes.Buffer
+	if err := WriteResponse(&wire, packet); err != nil {
+		t.Fatal(err)
+	}
+	reader, writer := net.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	prefix := 12
+	first := make(chan error, 1)
+	go func() {
+		_, err := writer.Write(wire.Bytes()[:prefix])
+		first <- err
+	}()
+	if err := reader.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	buffer := bufio.NewReaderSize(reader, MaxResponseFrameSize)
+	if _, err := buffer.Peek(prefix); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	_ = reader.SetReadDeadline(time.Now())
+	if _, err := ReadBufferedResponse(buffer); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("partial frame read: %v", err)
+	}
+	_ = reader.SetReadDeadline(time.Now().Add(time.Second))
+	go func() { _, _ = writer.Write(wire.Bytes()[prefix:]) }()
+	got, err := ReadBufferedResponse(buffer)
+	if err != nil || got.Source != packet.Source || got.Destination != packet.Destination || !bytes.Equal(got.Payload, packet.Payload) {
+		t.Fatalf("frame after read deadline: %+v, %v", got, err)
 	}
 }

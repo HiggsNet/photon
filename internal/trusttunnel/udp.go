@@ -1,6 +1,8 @@
 package trusttunnel
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -13,6 +15,9 @@ const UDPAuthority = "_udp2"
 const (
 	addressesSize = 36
 	maxPayload    = 65535
+	// MaxResponseFrameSize includes the length prefix. A reader used with
+	// ReadBufferedResponse must be large enough to hold one complete frame.
+	MaxResponseFrameSize = 4 + addressesSize + maxPayload
 )
 
 // Datagram is a TrustTunnel UDP frame without the optional application label.
@@ -24,6 +29,26 @@ type Datagram struct {
 
 func ReadRequest(r io.Reader) (Datagram, error)  { return readDatagram(r, true) }
 func ReadResponse(r io.Reader) (Datagram, error) { return readDatagram(r, false) }
+
+// ReadBufferedResponse keeps a partial UDP frame buffered across read
+// deadlines so the next call resumes from the same frame boundary.
+func ReadBufferedResponse(r *bufio.Reader) (Datagram, error) {
+	header, err := r.Peek(4)
+	if err != nil {
+		return Datagram{}, err
+	}
+	size := binary.BigEndian.Uint32(header)
+	if size < addressesSize || size > MaxResponseFrameSize-4 {
+		return Datagram{}, errors.New("invalid TrustTunnel datagram length")
+	}
+	frame, err := r.Peek(4 + int(size))
+	if err != nil {
+		return Datagram{}, err
+	}
+	packet, err := ReadResponse(bytes.NewReader(frame))
+	_, _ = r.Discard(len(frame))
+	return packet, err
+}
 
 func WriteRequest(w io.Writer, packet Datagram) error  { return writeDatagram(w, packet, true) }
 func WriteResponse(w io.Writer, packet Datagram) error { return writeDatagram(w, packet, false) }

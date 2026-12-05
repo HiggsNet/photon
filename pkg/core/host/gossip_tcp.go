@@ -533,7 +533,7 @@ func (p *tcpTransport) exchangeLong(ctx context.Context, peerID string, request 
 			session.close(err)
 			return
 		}
-		if err = p.short.allowQuota(peerID, int64(requestBytes), time.Now()); err != nil {
+		if err = p.short.accountRequest(ctx, peerID, int64(requestBytes), time.Now()); err != nil {
 			return
 		}
 		response, err = session.exchange(ctx, request, idleBudget)

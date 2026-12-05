@@ -11,17 +11,17 @@ Android 运行完整的原生 Gossip 客户端和 Photon Proxy v2 的七层客�
 | 接口 | 职责 |
 | --- | --- |
 | `JoinRequest`、`AdmissionStatus` | 生成加入请求，显示父 Zone 授权及本地采纳进度 |
-| `Sync` | 运行一轮原生 Gossip，处理目录和 Zone 快照的双向请求，返回提交结果 |
-| `PushIdentity` | 本地签发或续期代理身份，通知 bootstrap 拉取，确认 bootstrap 已提交该记录 |
+| `Sync` | 运行一轮原生 Gossip，处理目录和 Zone 快照的双向请求，按需自动续期已发布的代理身份 |
+| `PushIdentity` | 首次签发代理身份或手动重试发布，通知 bootstrap 拉取并确认已提交的记录 |
 | `DialContext`、`ListenPacket` | 从已验签的状态选择路径，打开 Photon Proxy v2 的 TCP 流或 UDP 会话 |
 
 `pkg/core/gossip` 已提供加入请求、准入判断和同步状态机。`pkg/core/host.GossipDriver` 负责 UDP、TCP、对象交换和已验证状态的提交。Windows 已经用这两层接自己的 socket 和事件循环。Android 复用共享实现，提供 UDP/TCP 拨号、引导 DNS、持久状态和同步生命周期。同步结束后关闭该轮 Gossip 的 socket 和 worker，已提交状态继续供代理使用。 [Windows 组装 Gossip](../internal/photonwindows/console.go#L142) · [共享准入判断](../pkg/core/gossip/admission.go#L62) · [共享 Gossip 传输](../pkg/core/host/gossip_transport.go#L11)
 
 ## Auto-join 与手动 Push
 
-初始配置提供设备 Zone、信任根公钥和公网 bootstrap。手机生成 Gossip Zone 密钥与代理签名密钥，私钥保存在应用私有存储。手机生成加入请求，父 Zone 通过现有流程授权设备，bootstrap 同步到该委派后，手机通过现有 `+bootstrap` 会话拉取并采纳授权。采纳完成后进入常规双向 Gossip 会话。设备 Zone 的记录写权限限定在代理身份记录所需范围。 [加入请求](../pkg/core/gossip/join.go#L11) · [原生 auto-join 与 TCP 协议](new/gossip.md#持续-tcp-object-pull) · [记录写权限](../pkg/crypto/sign.go#L380)
+初始配置提供设备 Zone、信任根公钥和有序的公网 bootstrap 列表。手机生成 Gossip Zone 密钥与代理签名密钥，私钥保存在应用私有存储。手机生成加入请求，父 Zone 通过现有流程授权设备，bootstrap 同步到该委派后，手机通过现有 `+bootstrap` 会话拉取并采纳授权。采纳完成后进入常规双向 Gossip 会话。设备 Zone 的记录写权限限定在代理身份记录所需范围。 [加入请求](../pkg/core/gossip/join.go#L11) · [原生 auto-join 与 TCP 协议](new/gossip.md#持续-tcp-object-pull) · [记录写权限](../pkg/crypto/sign.go#L380)
 
-用户手动 Push 时执行以下流程。
+首次手动 Push 和日常自动续租共用以下发布流程。
 
 1. 手机在自己的 Zone 内签发并提交 `services/proxy/v2/identity`。该记录包含代理公钥和租约，由获授权的 Zone 密钥签名。首次发布、续期或换钥都走同一流程。重试优先使用已提交的同一记录。
 2. 手机先主动拨到公网 bootstrap，建立普通的双向 `photon-gossip-object-pull/2+catalog` 会话，再发送携带新 `catalog_root` 的 UDP `PING`。bootstrap 看到摘要变化后启动反向同步。
@@ -30,11 +30,15 @@ Android 运行完整的原生 Gossip 客户端和 Photon Proxy v2 的七层客�
 
 这条链路沿用现有消息、记录类型和普通 TCP 会话。试点 bootstrap 须已启用支持 `+bootstrap` 和 `+catalog` 的 Gossip，公网 UDP/TCP 可达，并能够验证设备委派。过期、撤销和写权限由现有验签规则处理。 [PING 触发反向拉取](../pkg/core/host/gossip_inbound.go#L75) · [复用入站 TCP 会话](../pkg/core/host/gossip_tcp.go#L512) · [提交后传播](../pkg/core/host/gossip_event.go#L447)
 
+Sync 和 Push 按配置顺序尝试 bootstrap，解析或交换失败时换下一可用地址或节点。一次 Push 只在本地提交一次签名记录，重试和切换节点沿用该记录。任一 bootstrap 读回确认后结束本轮，后续由已有 Gossip 转发。
+
+客户端 identity 在熄屏、退出、换网和切换 bootstrap 时保留已签名的记录及其租约。Android 的租约为 48 小时，剩余不足 24 小时时，在同一轮 Sync 中用原代理密钥续期。若断网发生在本地签发之后，下一轮会重试同一条记录并等 bootstrap 确认。租约到期后暂停新流，恢复同步后可以用原密钥续租。显式撤销按现有 Gossip 授权规则处理。 [现有 Proxy v2 退出行为](photon-proxy-v2.md#daemon-and-local-state)
+
 ## 日常同步与省电
 
-- **手动 Sync** 立即执行一轮。**自动 Sync** 以两小时为默认检查间隔，在客户端活跃且底层网络可用时运行。熄屏空闲期间顺延到下一次活跃，亮屏只检查是否到期。首次使用、换网后首笔流量或可恢复的首跳失败可以提前触发一次。并发触发共用同一轮，失败后退避。
+- **手动 Sync** 在 VPN 启动前也能执行，首次入网可以先同步授权和目录，再生成代理配置。**自动 Sync** 以两小时为默认检查间隔，在 VPN 活跃、亮屏且底层网络可用时运行。熄屏空闲期间顺延到下一次活跃，亮屏只检查是否到期。首次使用、换网后首笔流量或可恢复的首跳失败可以提前触发一次。并发触发共用同一轮，失败后退避。
 - 手机同步现有全局 catalog 和发生变化的 Zone 快照，在本地从同一份已提交的 `VerifiedState` 生成代理目录。目录包含所选路径各跳的身份、授权链、端点、轮换端口和 TLS pin。无需额外公网目录服务。
-- 两小时是刷新间隔。拨号时按签名授权、记录租约、TLS 有效期和已知撤销判断可用性。刷新失败时保留仍可用的缓存，相关记录到期后暂停建立新流。代理身份到期前由用户手动续期。
+- 两小时是刷新间隔。拨号时按签名授权、记录租约、TLS 有效期和已知撤销判断可用性。刷新失败时保留仍可用的缓存，相关记录到期后暂停建立新流。日常续租由 Sync 顺带执行。
 - 同步结束后关闭本轮 UDP socket 和 TCP 会话。空闲期间停止 Gossip 重连、主动探测和周期性保活。已有业务连接按代理本身的生命周期管理，同时检查空闲 HTTP/2 连接回收和底层 TCP keepalive，避免连接池在熄屏空闲时持续唤醒网络。 [代理目录验签](../internal/photonproxy/directory_view.go#L90) · [HTTP/2 连接池](../internal/photonproxy/tunnel.go#L57) · [Android Doze](https://developer.android.com/training/monitoring-device-state/doze-standby)
 
 ## Proxy v2 与 FlClash

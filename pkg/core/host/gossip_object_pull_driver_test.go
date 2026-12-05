@@ -115,18 +115,18 @@ func TestObjectPullDriverQuotaAccountsBytesAndObjects(t *testing.T) {
 	executor := NewTCPObjectPullClient(TCPClientConfig{Quota: gossip.QuotaConfig{
 		ByteRate: 1, ByteBurst: 8, ObjectRate: 1, ObjectBurst: 1,
 	}})
-	if err := executor.allowQuota("peer-a", 4, now); err != nil {
+	if err := executor.accountRequest(t.Context(), "peer-a", 4, now); err != nil {
 		t.Fatalf("allow(first): %v", err)
 	}
-	if err := executor.allowQuota("peer-a", 1, now); !errors.Is(err, gossip.ErrQuotaExceeded) {
+	if err := executor.accountRequest(t.Context(), "peer-a", 1, now); !errors.Is(err, gossip.ErrQuotaExceeded) {
 		t.Fatalf("allow(over objects) = %v, want ErrQuotaExceeded", err)
 	}
-	if err := executor.allowQuota("peer-a", 9, now.Add(2*time.Second)); !errors.Is(err, gossip.ErrQuotaExceeded) {
+	if err := executor.accountRequest(t.Context(), "peer-a", 9, now.Add(2*time.Second)); !errors.Is(err, gossip.ErrQuotaExceeded) {
 		t.Fatalf("allow(over bytes) = %v, want ErrQuotaExceeded", err)
 	}
 	var result tcpExchangeResult
 	response := &gossip.ObjectPullResponse{FrameBytes: 12, QuotaBytes: 8}
-	if err := executor.accountResponse("peer-b", response, &result, now); err != nil || result.bytes != 12 {
+	if err := executor.accountResponse(t.Context(), "peer-b", response, &result, now); err != nil || result.bytes != 12 {
 		t.Fatalf("response accounting = %+v, %v", result, err)
 	}
 }
