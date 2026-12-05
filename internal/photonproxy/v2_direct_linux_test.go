@@ -107,6 +107,7 @@ func TestV2DirectLinkRotation(t *testing.T) {
 		}
 	}()
 	port := reserveTCPPort(t)
+	ip("-n", nsB, "link", "set", "lo", "down")
 	b, _ := newV2FixtureNode(t, fixture, to, v2Config{
 		LinkNamespace: nsB,
 		PortGroups:    map[string]v2PortConfig{"direct": {LinkLocal: true, Port: port}},

@@ -20,6 +20,7 @@ import (
 	"github.com/HiggsNet/photon/pkg/core/zone"
 	photoncrypto "github.com/HiggsNet/photon/pkg/crypto"
 	"github.com/HiggsNet/photon/pkg/routing"
+	"github.com/HiggsNet/photon/pkg/service"
 	"gopkg.in/yaml.v3"
 )
 
@@ -173,8 +174,12 @@ type ipamConfigYAML struct {
 }
 
 func loadAppConfig() (*appConfig, error) {
-	config := defaultAppConfig()
 	path, explicit := selectedConfigPath()
+	config := defaultAppConfig()
+	if filepath.Clean(path) == defaultConfigPath {
+		config.ProxyDirectorySocket = service.DefaultProxyDirectorySocket
+		config.ProxyPublishSocket = service.DefaultProxyPublishSocket
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) || explicit {
@@ -364,16 +369,16 @@ func applyConfigYAML(config *appConfig, file configYAML, topLevelKeys map[string
 	if file.StatePath != "" {
 		config.StatePath = file.StatePath
 	}
-	if topLevelKeys["proxy_directory_socket"] {
+	// An explicit socket setting selects the complete socket configuration.
+	// Existing directory-only setups must continue to serve only the directory.
+	if topLevelKeys["proxy_directory_socket"] || topLevelKeys["proxy_publish_socket"] {
 		if file.ProxyDirectorySocket != "" && !filepath.IsAbs(file.ProxyDirectorySocket) {
 			return errors.New("proxy_directory_socket must be an absolute path")
 		}
-		config.ProxyDirectorySocket = file.ProxyDirectorySocket
-	}
-	if topLevelKeys["proxy_publish_socket"] {
 		if file.ProxyPublishSocket != "" && !filepath.IsAbs(file.ProxyPublishSocket) {
 			return errors.New("proxy_publish_socket must be an absolute path")
 		}
+		config.ProxyDirectorySocket = file.ProxyDirectorySocket
 		config.ProxyPublishSocket = file.ProxyPublishSocket
 	}
 	if value := cmp.Or(file.TrustedRootPublicKey, file.RootPublicKey, file.TrustedRootKey); value != "" {

@@ -1,0 +1,19 @@
+[Unit]
+Description=Photon Proxy
+Wants=photon.service
+After=photon.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=":/usr/local/bin/photon-proxy" run -config "/etc/photon/proxy.yaml"
+StateDirectory=photon-proxy
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

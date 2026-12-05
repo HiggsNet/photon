@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -79,6 +80,11 @@ func readV2Config(path string) (v2Config, error) {
 
 func readNodeConfig(path string, embedded bool) (v2Config, error) {
 	var config v2Config
+	if !embedded && runtime.GOOS == "linux" {
+		config.DirectorySocket = service.DefaultProxyDirectorySocket
+		config.PublishSocket = service.DefaultProxyPublishSocket
+		config.StateDir = "/var/lib/photon-proxy"
+	}
 	input, err := os.Open(path)
 	if err != nil {
 		return config, err

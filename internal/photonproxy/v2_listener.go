@@ -39,17 +39,14 @@ func (n *v2Node) listen(key v2ListenerKey) ([]*v2Listener, error) {
 	}
 	for _, ip := range addresses {
 		address := net.JoinHostPort(ip, strconv.Itoa(int(key.port)))
-		config := &net.ListenConfig{}
 		var listener net.Listener
 		var err error
 		if group.LinkLocal && n.host.ListenDirect != nil {
 			listener, err = n.host.ListenDirect(n.ctx, key.port)
 		} else if group.LinkLocal {
-			listener, err = inLinkNamespace(n.pool.directLinks.namespace, func() (net.Listener, error) {
-				return config.Listen(n.ctx, "tcp6", address)
-			})
+			listener, err = listenDirectInNamespace(n.ctx, n.pool.directLinks.namespace, address)
 		} else {
-			listener, err = config.Listen(n.ctx, "tcp", address)
+			listener, err = (&net.ListenConfig{}).Listen(n.ctx, "tcp", address)
 		}
 		if err != nil {
 			for _, started := range listeners {

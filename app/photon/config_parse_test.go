@@ -11,8 +11,33 @@ import (
 	"testing"
 
 	"github.com/HiggsNet/photon/internal/photonlinux"
+	"github.com/HiggsNet/photon/pkg/service"
 	"github.com/HiggsNet/photon/pkg/transport/ipsec"
 )
+
+func TestProxySocketConfigPreservesExplicitSettings(t *testing.T) {
+	for _, tt := range []struct {
+		name, yaml, directory, publish string
+	}{
+		{"omitted", "data_dir: /etc/photon", service.DefaultProxyDirectorySocket, service.DefaultProxyPublishSocket},
+		{"directory only", "proxy_directory_socket: /run/custom/directory.sock", "/run/custom/directory.sock", ""},
+		{"disabled", `proxy_directory_socket: ""`, "", ""},
+		{"custom pair", "proxy_directory_socket: /run/custom/directory.sock\nproxy_publish_socket: /run/custom/publish.sock",
+			"/run/custom/directory.sock", "/run/custom/publish.sock"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			config := defaultAppConfig()
+			config.ProxyDirectorySocket = service.DefaultProxyDirectorySocket
+			config.ProxyPublishSocket = service.DefaultProxyPublishSocket
+			if err := parseConfigYAML(tt.yaml, config); err != nil {
+				t.Fatal(err)
+			}
+			if config.ProxyDirectorySocket != tt.directory || config.ProxyPublishSocket != tt.publish {
+				t.Fatalf("sockets = %q, %q; want %q, %q", config.ProxyDirectorySocket, config.ProxyPublishSocket, tt.directory, tt.publish)
+			}
+		})
+	}
+}
 
 func TestParseConfigYAML(t *testing.T) {
 	pub := make(ed25519.PublicKey, ed25519.PublicKeySize)

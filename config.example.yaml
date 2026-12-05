@@ -13,6 +13,11 @@
 # Default data_dir is /etc/photon. Use a relative path for local development.
 # data_dir: .photon
 
+# With /etc/photon/config.yaml the daemon uses these two Unix sockets by default.
+# For a custom instance, set both to matching paths in the proxy config.
+# proxy_directory_socket: /run/photon-proxy/directory.sock
+# proxy_publish_socket: /run/photon-proxy/publish.sock
+
 # Base64 encoded raw 32-byte ED25519 public key for the trusted root zone.
 # CLI output uses base64; existing hex values are still accepted.
 trusted_root_public_key:

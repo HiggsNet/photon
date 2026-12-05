@@ -63,14 +63,43 @@ photon-windows.exe proxy rotate --config photon.yaml --port-group wan
 photon-windows.exe proxy rotate --config photon.yaml --tls
 ```
 
+## Linux installation
+
+Run `contrib/install.sh --component photon-proxy --version proxy-vX.Y.Z`.
+The installer puts the service in `/etc/systemd/system/photon-proxy.service`
+and creates `/etc/photon/proxy.yaml` if it is missing. Upgrades preserve the
+existing YAML. Use `--no-service` for a binary-only install. Use
+`--enable-service` to enable startup at boot. Start the service once the
+local Photon daemon has joined a non-root Zone:
+
+```sh
+sudo systemctl enable --now photon-proxy.service
+sudo curl --unix-socket /var/lib/photon-proxy/admin.sock http://localhost/v1/routes
+```
+
+The installed configuration enables the Client role with a private Unix
+management socket. Define a route in the YAML or through the management API
+to open a SOCKS5 listener. It sets `link_namespace: photon` for outbound
+`h2l4` and `h2l6` hops on the standard Photon installation. Set it to the
+namespace that contains your XFRM interfaces when using a custom namespace.
+Persistent state lives in `/var/lib/photon-proxy`.
+
 ## Daemon and local state
 
-On Linux, configure two local Photon daemon sockets:
+On Linux, both processes default to the following paths. Photon supplies
+them automatically when it uses `/etc/photon/config.yaml` and neither socket
+setting is present. For an older daemon or one using a custom config path,
+set both keys in its YAML:
 
 ```yaml
 proxy_directory_socket: /run/photon-proxy/directory.sock
 proxy_publish_socket: /run/photon-proxy/publish.sock
 ```
+
+When either daemon setting is present, use both keys to configure both
+sockets. Set `proxy_directory_socket: ""` alone to disable both. For custom
+socket paths, set matching `directory_socket` and `publish_socket` values in
+the Proxy YAML. Restart the Photon daemon after changing its socket settings.
 
 The read socket serves the committed records and public authorization state.
 The proxy validates authorization and keeps the resulting directory in memory.
@@ -189,12 +218,15 @@ set `link_namespace: photon` when the XFRM interfaces are in the
 `photon` network namespace. Use `link_namespace: host` for host interfaces.
 The option enables outbound direct hops, including on client-only proxies.
 When the process runs in a different namespace, it needs permission to enter
-the link namespace (`CAP_SYS_ADMIN`) and access its handle in `/run/netns`. The proxy creates
-only direct-hop TCP sockets there. It uses its normal network namespace for
-SOCKS listeners, other connection methods, and exit traffic.
+the link namespace (`CAP_SYS_ADMIN`) and access its handle in `/run/netns`.
+The systemd unit runs as root in the host network namespace. The proxy creates
+only direct-hop TCP sockets in the link namespace. It uses its normal network
+namespace for SOCKS listeners, other connection methods, and exit traffic.
 
 To receive direct hops, add a dedicated port group and binding address. Allow
 the configured TCP port in the link namespace on the Photon tunnel interfaces.
+The listener probes itself over IPv6 loopback. If loopback is down in a named
+link namespace, Proxy brings it up using `CAP_NET_ADMIN`.
 
 ```yaml
 link_namespace: photon

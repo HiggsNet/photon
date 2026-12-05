@@ -18,6 +18,11 @@ import (
 )
 
 const (
+	DefaultProxyDirectorySocket = "/run/photon-proxy/directory.sock"
+	DefaultProxyPublishSocket   = "/run/photon-proxy/publish.sock"
+)
+
+const (
 	ProxyV2Prefix         = "services/proxy/v2/"
 	ProxyV2IdentityType   = "service.proxy.identity.v2"
 	ProxyV2EndpointType   = "service.proxy.endpoint.v2"

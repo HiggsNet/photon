@@ -1,0 +1,9 @@
+directory_socket: /run/photon-proxy/directory.sock
+publish_socket: /run/photon-proxy/publish.sock
+state_dir: /var/lib/photon-proxy
+link_namespace: photon
+
+client:
+  admin:
+    socket: /var/lib/photon-proxy/admin.sock
+  routes: {}

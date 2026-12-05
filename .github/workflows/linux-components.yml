@@ -61,6 +61,9 @@ jobs:
           archive="$COMPONENT-${GITHUB_REF_NAME#*-}-linux-$GOARCH"
           mkdir -p "dist/$archive"
           go build -trimpath -o "dist/$archive/$COMPONENT" "./app/$COMPONENT"
+          if [[ $COMPONENT == photon-proxy ]]; then
+            cp contrib/systemd/photon-proxy.service contrib/photon-proxy.example.yaml "dist/$archive/"
+          fi
           cd dist
           tar -czf "$archive.tar.gz" "$archive"
           sha256sum "$archive.tar.gz" > "$COMPONENT-linux-$GOARCH.sha256"

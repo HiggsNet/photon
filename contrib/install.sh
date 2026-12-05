@@ -29,7 +29,7 @@ Options:
   --install-dir DIR   Binary destination (default: /usr/local/bin)
   --admin             Also install the photon-admin command, configuration,
                       and photon-admin.service
-  --no-service        Do not install the systemd service
+  --no-service        Skip systemd unit installation and proxy config creation
   --enable-service    Enable installed Photon services (does not start them)
   --skip-dependency-check
                       Skip host runtime dependency checks (for control-plane-only
@@ -44,6 +44,7 @@ Environment:
   PHOTON_VERSION            Same as --version
   PHOTON_INSTALL_DIR        Same as --install-dir
   PHOTON_SYSTEMD_DIR        systemd unit directory (default: /etc/systemd/system)
+  PHOTON_PROXY_CONFIG_DIR   Proxy config directory (default: /etc/photon)
   PHOTON_SKIP_DEPENDENCY_CHECK
                            Set to true to skip runtime dependency checks
 EOF
@@ -147,6 +148,96 @@ install_binary() {
 	else
 		install -m 0755 "$1" "${install_dir}/$2"
 	fi
+}
+
+install_systemd_units() {
+	if [ ! -e "$service_dir" ] && [ -w "$(dirname "$service_dir")" ]; then
+		mkdir -p "$service_dir"
+	fi
+	if [ -d "$service_dir" ] && [ -w "$service_dir" ]; then
+		install -m 0644 -t "$service_dir" "$@"
+	elif command -v sudo >/dev/null 2>&1; then
+		sudo install -d "$service_dir"
+		sudo install -m 0644 -t "$service_dir" "$@"
+	else
+		echo "error: ${service_dir} is not writable; rerun as root or use --no-service" >&2
+		return 1
+	fi
+
+	if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+		run_systemctl daemon-reload
+		if [ "$enable_service" = true ]; then
+			for unit do
+				run_systemctl enable "${unit##*/}"
+			done
+		fi
+	fi
+}
+
+run_systemctl() {
+	if [ "$(id -u)" -eq 0 ]; then
+		systemctl "$@"
+	else
+		sudo systemctl "$@"
+	fi
+}
+
+get_proxy_asset() {
+	if [ -f "${tmp_dir}/${archive_dir}/${1##*/}" ]; then
+		cp "${tmp_dir}/${archive_dir}/${1##*/}" "$2"
+	elif [ -f "${installer_dir}/$1" ]; then
+		cp "${installer_dir}/$1" "$2"
+	else
+		installer_ref="${PHOTON_INSTALLER_REF:-master}"
+		curl -fL --retry 3 -o "$2" "https://raw.githubusercontent.com/${repo}/${installer_ref}/contrib/$1"
+	fi
+}
+
+systemd_path_replacement() {
+	# Escape the path for a quoted systemd argument and then for sed.
+	printf '%s\n' "$1" | sed 's/[\\"]/\\&/g; s/%/%%/g; s/[\\&|]/\\&/g'
+}
+
+install_proxy_service() {
+	installer_dir=$(dirname -- "$0")
+	proxy_config_dir="${PHOTON_PROXY_CONFIG_DIR:-/etc/photon}"
+	case "$proxy_config_dir" in
+		/*) ;;
+		*) proxy_config_dir="${PWD}/${proxy_config_dir}" ;;
+	esac
+	proxy_config="${proxy_config_dir}/proxy.yaml"
+	case "$install_dir" in
+		/*) ;;
+		*) install_dir="${PWD}/${install_dir}" ;;
+	esac
+	get_proxy_asset systemd/photon-proxy.service "${tmp_dir}/photon-proxy.service.source"
+	get_proxy_asset photon-proxy.example.yaml "${tmp_dir}/proxy.yaml"
+	proxy_binary_arg=$(systemd_path_replacement "${install_dir}/photon-proxy")
+	proxy_config_arg=$(systemd_path_replacement "$proxy_config")
+	sed "s|^ExecStart=.*|ExecStart=\":${proxy_binary_arg}\" run -config \"${proxy_config_arg}\"|" \
+		"${tmp_dir}/photon-proxy.service.source" > "${tmp_dir}/photon-proxy.service"
+
+	set --
+	if [ "$(id -u)" -ne 0 ] && [ ! -w "$proxy_config_dir" ] \
+		&& { [ -e "$proxy_config_dir" ] || [ ! -w "$(dirname "$proxy_config_dir")" ]; }; then
+		if ! command -v sudo >/dev/null 2>&1; then
+			echo "error: cannot prepare ${proxy_config}; rerun as root or use --no-service" >&2
+			return 1
+		fi
+		set -- sudo
+	fi
+	"$@" sh -eu -c '
+		[ -d "$1" ] || install -d -m 0700 "$1"
+		if [ ! -e "$2" ] && [ ! -L "$2" ]; then
+			umask 077
+			set -C
+			cat > "$2"
+		fi
+	' sh "$proxy_config_dir" "$proxy_config" < "${tmp_dir}/proxy.yaml"
+
+	install_systemd_units "${tmp_dir}/photon-proxy.service"
+	echo "Installed ${service_dir}/photon-proxy.service (not started)"
+	echo "Proxy configuration: ${proxy_config}"
 }
 
 prepare_admin_config() {
@@ -305,8 +396,12 @@ case "$component" in
 	bundle|photon) package=photon ;;
 	photon-services|photon-proxy)
 		package=$component
-		if [ "$install_admin" = true ] || [ "$enable_service" = true ]; then
-			echo "error: --admin and --enable-service apply to the Photon daemon" >&2
+		if [ "$install_admin" = true ]; then
+			echo "error: --admin applies to the Photon daemon" >&2
+			exit 2
+		fi
+		if [ "$package" = photon-services ] && [ "$enable_service" = true ]; then
+			echo "error: --enable-service applies to photon and photon-proxy" >&2
 			exit 2
 		fi
 		if [ "$version" = latest ]; then
@@ -421,6 +516,9 @@ if [ "$package" != photon ]; then
 		install_binary "$binary" "$package"
 		echo "Installed ${package} ${version} to ${install_dir}"
 	fi
+	if [ "$package" = photon-proxy ] && [ "$install_service" = true ]; then
+		install_proxy_service
+	fi
 	exit 0
 fi
 
@@ -507,37 +605,12 @@ if [ "$install_service" = true ]; then
 			"$admin_service_source.source" > "$admin_service_source"
 	fi
 
-	if [ -d "$service_dir" ] && [ -w "$service_dir" ]; then
-		install -m 0644 "$service_source" "${service_dir}/photon.service"
-		[ "$install_admin" = false ] || install -m 0644 "$admin_service_source" "${service_dir}/photon-admin.service"
-	elif command -v sudo >/dev/null 2>&1; then
-		sudo install -d "$service_dir"
-		sudo install -m 0644 "$service_source" "${service_dir}/photon.service"
-		[ "$install_admin" = false ] || sudo install -m 0644 "$admin_service_source" "${service_dir}/photon-admin.service"
-	else
-		echo "error: ${service_dir} is not writable; rerun as root or use --no-service" >&2
-		exit 1
-	fi
-
-	if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-		if [ "$(id -u)" -eq 0 ]; then
-			systemctl daemon-reload
-			if [ "$enable_service" = true ]; then
-				systemctl enable photon.service
-				[ "$install_admin" = false ] || systemctl enable photon-admin.service
-			fi
-		else
-			sudo systemctl daemon-reload
-			if [ "$enable_service" = true ]; then
-				sudo systemctl enable photon.service
-				[ "$install_admin" = false ] || sudo systemctl enable photon-admin.service
-			fi
-		fi
-	fi
 	if [ "$install_admin" = true ]; then
+		install_systemd_units "$service_source" "$admin_service_source"
 		echo "Installed ${service_dir}/photon.service and ${service_dir}/photon-admin.service (not started)"
 		echo "Prepared ${admin_config}; edit and initialize it with photon-admin before starting photon-admin.service"
 	else
+		install_systemd_units "$service_source"
 		echo "Installed ${service_dir}/photon.service (not started)"
 	fi
 fi

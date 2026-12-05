@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +24,38 @@ import (
 	"github.com/HiggsNet/photon/pkg/core/zone"
 	"github.com/HiggsNet/photon/pkg/service"
 )
+
+func TestV2LinuxConfigDefaults(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("standalone Linux defaults")
+	}
+	path := filepath.Join(t.TempDir(), "proxy.yaml")
+	if err := os.WriteFile(path, []byte("client: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const installedConfig = "../../contrib/photon-proxy.example.yaml"
+	for _, path := range []string{path, installedConfig} {
+		config, err := readV2Config(path)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		if config.DirectorySocket != service.DefaultProxyDirectorySocket ||
+			config.PublishSocket != service.DefaultProxyPublishSocket ||
+			config.StateDir != "/var/lib/photon-proxy" || config.Client.DefaultListen != "127.0.0.1:0" {
+			t.Fatalf("%s: unexpected defaults: %+v", path, config)
+		}
+		if config.Client.Admin.Listen != "" || len(config.Client.Routes) != 0 ||
+			config.Relay != nil || len(config.Exits) != 0 {
+			t.Fatalf("%s: default configuration enables a network listener or forwarding: %+v", path, config)
+		}
+		if path == installedConfig {
+			namespace, enabled := config.directNamespace()
+			if !enabled || namespace != "photon" || config.Client.Admin.Socket != "/var/lib/photon-proxy/admin.sock" {
+				t.Fatalf("%s: expected direct hops in photon and the local admin socket: %+v", path, config)
+			}
+		}
+	}
+}
 
 func TestV2CompactSignedRoute(t *testing.T) {
 	public, key, err := ed25519.GenerateKey(rand.Reader)

@@ -84,9 +84,18 @@ contrib/update.sh --component photon-proxy --version proxy-v0.7.19
 contrib/update.sh --component photon-services --version services-v0.7.19
 ```
 
-`--component photon` 保留已安装的 `photon-services`。Proxy 和 Services 仅安装指定的二进制，
-运行中的进程由现有服务管理器按各自安排重新加载。升级 Proxy 前，核对它与 daemon 的[目录和发布接口](docs/photon-proxy-v2.md#daemon-and-local-state)兼容性。
-省略 `--component` 时安装或更新原有整套 Linux 包。Ubuntu 的 [BIRD 补丁包](docs/new/bird-packages.md#ubuntu)继续通过 APT 独立管理。
+`--component photon` 保留已安装的 `photon-services`。`--component photon-services` 安装 Services 二进制。
+省略 `--component` 时安装或更新原有整套 Linux 包。Ubuntu 继续通过 APT 独立管理 BIRD 补丁包。[Ubuntu BIRD 安装说明](docs/new/bird-packages.md#ubuntu)
+
+安装 `--component photon-proxy` 时，脚本同时安装 `/etc/systemd/system/photon-proxy.service`，
+并在首次安装时创建 `/etc/photon/proxy.yaml`。已有配置会保留。`--no-service` 仅安装 Proxy 二进制，
+`--enable-service` 可设置开机启动。确认 Photon 已初始化并入网后，可运行
+`sudo systemctl enable --now photon-proxy.service`。默认启用 `photon` 网络命名空间中的
+`h2l4` / `h2l6` 直连拨号。添加路由后才会监听 SOCKS5 端口。
+
+使用 `/etc/photon/config.yaml` 的 Photon daemon 默认提供 `/run/photon-proxy/directory.sock`
+和 `/run/photon-proxy/publish.sock`。旧版或自定义路径的 daemon 可在自身 YAML 中配置对应路径。
+[Proxy v2 安装和 Socket 配置](docs/photon-proxy-v2.md#linux-installation)
 
 Windows 11 amd64 的原生客户端使用 `windows-v` 标签，在 [Photon Releases](https://github.com/HiggsNet/photon/releases) 提供 ZIP 和 SHA256 校验文件。便携包同时提供后台 `photon-windows.exe` 与原生界面 `photon-windows-gui.exe`。完整解压后，从原生界面启动并管理后台，升级时保留原有配置与数据库。测试源码快照时可手动运行 **Windows packages**。安装和入网步骤见 [Windows 使用说明](docs/photon-windows/README.zh-CN.txt)。
 
