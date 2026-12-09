@@ -79,7 +79,7 @@ type LinkInstance struct {
 	ChildSAName           string
 	Endpoint              string
 	SelectedContact       ContactPoint
-	RemoteGeneration      uint64
+	RemoteGeneration      uint64 // Active link generation, which can come from the local port record.
 	StagedGeneration      uint64
 	StagedSpecHash        string
 	RotatePhase           string
@@ -174,7 +174,7 @@ func NewLinkInstance(spec TransportLinkSpec, state string, now time.Time) LinkIn
 		IKEName:          spec.TransportID,
 		ChildSAName:      ChildSAName(spec),
 		Endpoint:         endpointForSpec(spec),
-		RemoteGeneration: spec.Generation,
+		RemoteGeneration: linkPortGeneration(spec),
 		LastTransition:   now.Unix(),
 		InitiatorRole:    spec.InitiatorRole,
 		Owner: ResourceOwner{
@@ -188,7 +188,6 @@ func NewLinkInstance(spec TransportLinkSpec, state string, now time.Time) LinkIn
 	}
 	if point, ok := firstContactPoint(spec.ContactPoints); ok {
 		inst.SelectedContact = point
-		inst.RemoteGeneration = point.Generation
 		inst.Endpoint = contactEndpoint(point)
 	}
 	return inst
@@ -314,10 +313,13 @@ func (o ResourceOwner) Validate(instance LinkInstance) error {
 	return nil
 }
 
-func contactGeneration(spec TransportLinkSpec) uint64 {
-	if spec.Generation != 0 {
+func linkPortGeneration(spec TransportLinkSpec) uint64 {
+	// Standby specs use the local port generation, including epoch zero
+	// when no local port record exists. Contacts are takeover candidates.
+	if spec.Generation != 0 || spec.InitiatorRole == InitiatorRoleSecondaryStandby {
 		return spec.Generation
 	}
+	// Older outbound spec callers may only provide the contact generation.
 	point, ok := firstContactPoint(spec.ContactPoints)
 	if !ok {
 		return 0
@@ -472,7 +474,7 @@ func ReconcileLinkInstances(in ReconcileInputs) ReconcileResult {
 			}
 			continue
 		}
-		desiredGen := contactGeneration(spec)
+		desiredGen := linkPortGeneration(spec)
 		loaded := connectionMatchesSpec(connection, spec)
 		_, xfrmMissing := in.MissingXFRMLinks[id]
 		if !exists {
@@ -690,7 +692,7 @@ func ReconcileLinkInstances(in ReconcileInputs) ReconcileResult {
 func (r *ReconcileResult) reconcileSecondaryStandby(id string, spec TransportLinkSpec, existing LinkInstance, exists bool, sa SAState, in ReconcileInputs, now time.Time) {
 	policy := groupBackoffForSpec(spec, in.GroupBackoff)
 	if exists {
-		desiredGen := contactGeneration(spec)
+		desiredGen := linkPortGeneration(spec)
 		if existing.RemoteGeneration == 0 {
 			existing.RemoteGeneration = desiredGen
 		}
@@ -704,12 +706,6 @@ func (r *ReconcileResult) reconcileSecondaryStandby(id string, spec TransportLin
 		}
 	}
 	if sa.Established {
-		if exists {
-			desiredGen := contactGeneration(spec)
-			if existing.RemoteGeneration == 0 {
-				existing.RemoteGeneration = desiredGen
-			}
-		}
 		inst := existing
 		if !exists {
 			inst = NewLinkInstance(spec, LinkStateUp, now)
@@ -852,8 +848,8 @@ func (r *ReconcileResult) reconcileSecondaryStandby(id string, spec TransportLin
 
 func (r *ReconcileResult) handleRotate(id string, spec TransportLinkSpec, existing LinkInstance, in ReconcileInputs, now time.Time, initiatorRole string) {
 	group := groupSpecForSpec(spec, in.GroupSpecs)
+	desiredGen := linkPortGeneration(spec)
 	spec.InitiatorRole = initiatorRole
-	desiredGen := contactGeneration(spec)
 	if existing.StagedGeneration != 0 && existing.StagedGeneration != desiredGen {
 		inst := existing
 		inst.RotatePhase = RotatePhaseCleanup
@@ -1150,7 +1146,7 @@ func (r *ReconcileResult) handleRotate(id string, spec TransportLinkSpec, existi
 	}
 	inst.LastTransition = now.Unix()
 	r.Instances[id] = inst
-	r.add(ReconcileActionPrepareRotate, &stagedSpec, &inst, "remote port generation changed")
+	r.add(ReconcileActionPrepareRotate, &stagedSpec, &inst, "link port generation changed")
 }
 
 // clearStaged retires staged resources and retry metadata; callers choose the
@@ -1904,7 +1900,7 @@ func RecoverObservedLinkInstance(spec TransportLinkSpec, group LinkGroupSpec, ge
 	if len(observed) == 1 {
 		return observed[0].instance, true, nil
 	}
-	if observed[0].spec.Generation != contactGeneration(spec) {
+	if observed[0].spec.Generation != linkPortGeneration(spec) {
 		// Current is absent. Keep the newest observed previous generation as
 		// active and let ordinary reconciliation prepare current.
 		return observed[0].instance, true, nil

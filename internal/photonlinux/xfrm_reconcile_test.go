@@ -302,8 +302,9 @@ func TestMaintainExistingXFRMInterfacesUsesRuntimeAddressDuringRotate(t *testing
 	if err != nil {
 		t.Fatalf("RuntimeSpecForPortGeneration(old): %v", err)
 	}
+	oldRuntime.InitiatorRole = ipsec.InitiatorRoleSecondaryStandby
+	oldRuntime.ContactPoints = []ipsec.ContactPoint{{Address: "198.51.100.10", Generation: 82, NATTPort: 33566}}
 	inst := ipsec.NewLinkInstance(oldRuntime, ipsec.LinkStateUp, time.Unix(4000, 0))
-	inst.RemoteGeneration = 1
 	inst.RotatePhase = ipsec.RotatePhaseDualRunning
 	inst.StagedIKEName = desired.TransportID
 	inst.StagedInterfaceName = desired.InterfaceName

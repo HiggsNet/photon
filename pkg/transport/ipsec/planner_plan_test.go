@@ -342,8 +342,8 @@ func TestPlanTransportLinksDerivesRuntimeNamesFromActiveGeneration(t *testing.T)
 		t.Fatalf("PlanTransportLinks after rotate: %v", err)
 	}
 	rotated := plan.Desired[0]
-	if rotated.Generation != 2 || contactGeneration(rotated) != 2 {
-		t.Fatalf("rotated generation = %d contact = %d, want 2", rotated.Generation, contactGeneration(rotated))
+	if rotated.Generation != 2 || linkPortGeneration(rotated) != 2 {
+		t.Fatalf("rotated generation = %d contact = %d, want 2", rotated.Generation, linkPortGeneration(rotated))
 	}
 	if rotated.TransportID != RuntimeConnectionID(rotated.LinkID, 2, rotated.Provider) {
 		t.Fatalf("rotated transport id = %q, want %q", rotated.TransportID, RuntimeConnectionID(rotated.LinkID, 2, rotated.Provider))

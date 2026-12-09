@@ -2,6 +2,7 @@ package ipsec
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
@@ -316,8 +317,8 @@ func TestReconcilePrepareRotateOnGenerationChange(t *testing.T) {
 		t.Fatalf("desired len = %d", len(plan2.Desired))
 	}
 	newSpec := plan2.Desired[0]
-	if contactGeneration(newSpec) != 2 {
-		t.Fatalf("new spec generation = %d, want 2", contactGeneration(newSpec))
+	if linkPortGeneration(newSpec) != 2 {
+		t.Fatalf("new spec generation = %d, want 2", linkPortGeneration(newSpec))
 	}
 
 	result := ReconcileLinkInstances(ReconcileInputs{
@@ -476,6 +477,72 @@ func TestReconcileForceUpdateWaitsForRotateToFinish(t *testing.T) {
 	})
 	if action := firstAction(result, ReconcileActionUpdate); action != nil {
 		t.Fatalf("actions = %+v, DNS update must wait for rotate", result.Actions)
+	}
+}
+
+func TestReconcileSecondaryStandbyKeepsLocalGeneration(t *testing.T) {
+	now := time.Unix(1717171717, 0)
+	for _, generation := range []uint64{119, 0} {
+		t.Run(fmt.Sprint(generation), func(t *testing.T) {
+			ns := zone.NewNetworkState()
+			const primary, secondary = "cloud-aliyun-pek.catofes.", "more.catofes."
+			addIPsecNode(t, ns, primary, RoleBoth, []AddressAdvertisement{{
+				ID: "cloud-ipv4", Source: SourceManualAddress, Address: "198.51.100.10", Priority: 100,
+			}}, now)
+			addIPsecNode(t, ns, secondary, RoleBoth, []AddressAdvertisement{{
+				ID: "more-ipv4", Source: SourceManualAddress, Address: "198.51.100.20", Priority: 100,
+			}}, now)
+			for node, port := range map[zone.ZonePath]PortSelection{
+				primary:   {Generation: 82, IKE: PortBinding{Advertised: 33565}, NATT: PortBinding{Advertised: 33566}},
+				secondary: {Generation: generation, IKE: PortBinding{Advertised: 33541}, NATT: PortBinding{Advertised: 33542}},
+			} {
+				if port.Generation == 0 {
+					delete(ns.Zones[node].Records, RecordKeyPorts)
+					continue
+				}
+				ns.Zones[node].Records[RecordKeyPorts] = record(t, node, RecordKeyPorts, RecordTypePorts, PortRecord{
+					Version: 1, Mode: PortModeFixed, Current: &port, UpdatedAt: now.Unix(),
+				})
+			}
+			group := LinkGroupSpec{ID: "ipsec-main"}
+			plan, err := PlanTransportLinks(t.Context(), ns, secondary, []LinkGroupSpec{group}, LinkPlannerOptions{Now: now})
+			if err != nil || len(plan.Desired) != 1 {
+				t.Fatalf("plan=%+v err=%v, want one standby path", plan, err)
+			}
+			spec := plan.Desired[0]
+			if spec.InitiatorRole != InitiatorRoleSecondaryStandby || spec.Generation != generation {
+				t.Fatalf("role=%q generation=%d, want standby generation %d", spec.InitiatorRole, spec.Generation, generation)
+			}
+			id := LinkInstanceID(spec)
+			in := ReconcileInputs{Desired: plan.Desired, Roles: plan.Roles, Now: now}
+			// The CHILD_SA may be attached to an older, reused IKE_SA.
+			sa := SAState{
+				Name: RuntimeConnectionID(spec.LinkID, 115, spec.Provider), ChildSA: ChildSAName(spec),
+				XFRMIfID: spec.XFRMIfID, Endpoint: "198.51.100.10:33566", Established: true,
+			}
+			prepared := ReconcileLinkInstances(in)
+			if firstAction(prepared, ReconcileActionPrepareStandby) == nil {
+				t.Fatalf("actions=%+v, want standby preparation", prepared.Actions)
+			}
+			in.Instances = prepared.Instances
+			in.SAs = []SAState{sa}
+			for range 2 {
+				in.Now = in.Now.Add(time.Second)
+				result := ReconcileLinkInstances(in)
+				if result.Err != nil || len(result.Actions) != 1 || result.Actions[0].Action != ReconcileActionAdopt {
+					t.Fatalf("actions=%+v err=%v, want adoption without rotation", result.Actions, result.Err)
+				}
+				inst := result.Instances[id]
+				if inst.ActualState != LinkStateUp || inst.RemoteGeneration != generation ||
+					inst.RotatePhase != RotatePhaseIdle || inst.StagedGeneration != 0 || inst.InterfaceName != spec.InterfaceName {
+					t.Fatalf("instance=%+v, want generation %d up on %s", inst, generation, spec.InterfaceName)
+				}
+				if inst.SelectedContact.Generation != 82 || inst.SelectedContact.NATTPort != 33566 {
+					t.Fatalf("selected contact=%+v, want peer r82 on UDP 33566", inst.SelectedContact)
+				}
+				in.Instances = result.Instances
+			}
+		})
 	}
 }
 
@@ -1453,7 +1520,7 @@ func TestReconcileNormalUpdateWhenNoGenerationChange(t *testing.T) {
 		t.Fatalf("PlanTransportLinks: %v", err)
 	}
 	newSpec := plan2.Desired[0]
-	if contactGeneration(newSpec) != existing.RemoteGeneration {
+	if linkPortGeneration(newSpec) != existing.RemoteGeneration {
 		t.Fatalf("generation mismatch before normal update test")
 	}
 
@@ -1514,8 +1581,8 @@ func TestReconcileRotateUsesUpdatedEndpointWhenGenerationChanges(t *testing.T) {
 		t.Fatalf("PlanTransportLinks: %v", err)
 	}
 	newSpec := plan2.Desired[0]
-	if contactGeneration(newSpec) != 2 {
-		t.Fatalf("new spec generation = %d, want 2", contactGeneration(newSpec))
+	if linkPortGeneration(newSpec) != 2 {
+		t.Fatalf("new spec generation = %d, want 2", linkPortGeneration(newSpec))
 	}
 
 	result := ReconcileLinkInstances(ReconcileInputs{

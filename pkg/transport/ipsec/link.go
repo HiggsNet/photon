@@ -125,9 +125,9 @@ type TransportLinkSpec struct {
 	// handled as remote contact points and host firewall redirects.
 	LocalIKEPort uint16
 	MOBIKE       bool `json:",omitempty"`
-	// Generation is the current port/contact generation for this link.
-	// For outbound links it is derived from the peer's contact point; for
-	// inbound links it is derived from the local port record.
+	// Generation selects the runtime connection, XFRM interface and tunnel
+	// address epoch. Outbound plans use the peer's port generation.
+	// Responder and standby plans use the local port generation.
 	Generation uint64
 	// AddressEpoch scopes tunnel address derivation. Epoch zero is the stable
 	// address; staged same-family generations can use their generation as an
