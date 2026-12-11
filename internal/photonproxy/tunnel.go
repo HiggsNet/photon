@@ -151,6 +151,7 @@ type tunnelHandler struct {
 	allowed        []netip.Prefix
 	allowTarget    func(string, netip.AddrPort) bool
 	dialTarget     func(context.Context, string, netip.AddrPort) (net.Conn, error)
+	publicTarget   func(netip.Addr) bool
 	slots          chan struct{}
 	access         *zoneAccess
 	relay          relayTargets
@@ -324,13 +325,35 @@ func (h *tunnelHandler) dialTCP(ctx context.Context, target string) (duplexStrea
 	if err != nil {
 		return nil, err
 	}
-	var failures []error
+	return h.dialTCPAddresses(ctx, addresses, uint16(portNumber))
+}
+
+func (h *tunnelHandler) dialTCPAddresses(ctx context.Context, addresses []netip.Addr, port uint16) (duplexStream, error) {
+	targets := make([]netip.AddrPort, 0, len(addresses))
 	for _, ip := range addresses {
-		address := netip.AddrPortFrom(ip, uint16(portNumber))
+		address := netip.AddrPortFrom(ip.Unmap(), port)
+		if h.publicTarget == nil || h.permitsTarget("tcp", address) {
+			targets = append(targets, address)
+		}
+	}
+	dualStack := h.preferPublicIPv4(targets)
+	deadline, hasDeadline := ctx.Deadline()
+	var failures []error
+	for i, address := range targets {
 		if !h.permitsTarget("tcp", address) {
 			continue
 		}
-		conn, err := h.dialDestination(ctx, "tcp", address)
+		attempt, stop := ctx, func() {}
+		if remaining := len(targets) - i; dualStack && remaining > 1 {
+			// Keep part of the setup window available for fallback candidates.
+			budget := 2 * time.Second
+			if hasDeadline {
+				budget = min(budget, time.Until(deadline)/time.Duration(remaining))
+			}
+			attempt, stop = context.WithTimeout(ctx, budget)
+		}
+		conn, err := h.dialDestination(attempt, "tcp", address)
+		stop()
 		if err == nil {
 			if stream, ok := conn.(duplexStream); ok {
 				return stream, nil
@@ -339,11 +362,42 @@ func (h *tunnelHandler) dialTCP(ctx context.Context, target string) (duplexStrea
 			err = errors.New("exit TCP connection does not support half-close")
 		}
 		failures = append(failures, err)
+		if ctx.Err() != nil {
+			break
+		}
 	}
 	if len(failures) == 0 {
 		return nil, errDenied
 	}
 	return nil, errors.Join(failures...)
+}
+
+func (h *tunnelHandler) preferPublicIPv4(targets []netip.AddrPort) bool {
+	if h.publicTarget == nil || len(targets) < 2 {
+		return false
+	}
+	var slots []int
+	var ipv4, ipv6 []netip.AddrPort
+	for i, target := range targets {
+		if !h.publicTarget(target.Addr()) {
+			continue
+		}
+		slots = append(slots, i)
+		if target.Addr().Is4() {
+			ipv4 = append(ipv4, target)
+		} else {
+			ipv6 = append(ipv6, target)
+		}
+	}
+	if len(ipv4) == 0 || len(ipv6) == 0 {
+		return false
+	}
+	// Preserve resolver order within each public family and the slots for internal targets.
+	ordered := append(ipv4, ipv6...)
+	for i, slot := range slots {
+		targets[slot] = ordered[i]
+	}
+	return true
 }
 
 func (h *tunnelHandler) dialDestination(ctx context.Context, network string, address netip.AddrPort) (net.Conn, error) {

@@ -311,8 +311,9 @@ the transfer.
 Custom targets can check private exits with a TCP connection or a DNS query.
 
 TCP and UDP share the same route. The exit applies its destination policy to
-both. An existing explicit `udp_prefixes` list further limits UDP destinations
-for that route.
+both. For TCP hostnames, the exit tries permitted public IPv4 addresses before
+public IPv6 addresses and can fall back to IPv6 if IPv4 fails. An existing
+explicit `udp_prefixes` list further limits UDP destinations for that route.
 
 | Method and path | Behavior |
 | --- | --- |

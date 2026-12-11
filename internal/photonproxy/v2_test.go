@@ -15,15 +15,76 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/HiggsNet/photon/internal/trusttunnel"
 	"github.com/HiggsNet/photon/pkg/core/zone"
 	"github.com/HiggsNet/photon/pkg/service"
 )
+
+func TestV2ExitPrefersPublicIPv4(t *testing.T) {
+	ipv4 := netip.MustParseAddr("1.1.1.1")
+	ipv4Second := netip.MustParseAddr("8.8.8.8")
+	ipv6 := netip.MustParseAddr("2606:4700:4700::1111")
+	denied := netip.MustParseAddr("1.0.0.1")
+	mesh := netip.MustParseAddr("9.9.9.9")
+	private := netip.MustParseAddr("fd00::1")
+	acl, err := service.CompileProxyV2Exit(service.ProxyV2ExitPolicy{
+		AcceptTo: []service.ProxyV2Destination{{Scope: "public"}, {CIDR: "9.9.9.9/32"}, {CIDR: "fd00::/8"}},
+		DenyTo:   []service.ProxyV2Destination{{CIDR: "1.0.0.1/32"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name      string
+		addresses []netip.Addr
+		attempts  []netip.Addr
+		blackhole bool
+	}{
+		{name: "IPv4 first", addresses: []netip.Addr{ipv6, ipv4}, attempts: []netip.Addr{ipv4}},
+		{name: "IPv6 fallback", addresses: []netip.Addr{ipv6, ipv4Second, ipv4}, attempts: []netip.Addr{ipv4Second, ipv4, ipv6}},
+		{name: "IPv4 timeout", addresses: []netip.Addr{ipv6, ipv4}, attempts: []netip.Addr{ipv4, ipv6}, blackhole: true},
+		{name: "IPv6 only", addresses: []netip.Addr{ipv6}, attempts: []netip.Addr{ipv6}},
+		{name: "IPv4 denied", addresses: []netip.Addr{denied, ipv6}, attempts: []netip.Addr{ipv6}},
+		{name: "internal order", addresses: []netip.Addr{private, mesh}, attempts: []netip.Addr{private}},
+		{name: "mesh IPv4 excluded from preference", addresses: []netip.Addr{ipv6, mesh}, attempts: []netip.Addr{ipv6}},
+		{name: "mixed order", addresses: []netip.Addr{ipv6, private, ipv4}, attempts: []netip.Addr{ipv4, private, ipv6}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var attempts []netip.Addr
+				var connected net.TCPConn
+				server := &v2Server{dialExit: func(ctx context.Context, _ string, target netip.AddrPort) (net.Conn, error) {
+					attempts = append(attempts, target.Addr())
+					if test.blackhole && target.Addr().Is4() {
+						<-ctx.Done()
+						return nil, ctx.Err()
+					}
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
+					if target.Addr() == test.attempts[len(test.attempts)-1] {
+						return &connected, nil
+					}
+					return nil, errors.New("connection refused")
+				}}
+				server.internal.Store(&[]netip.Prefix{netip.PrefixFrom(mesh, 32)})
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				conn, err := server.exitHandler(acl).dialTCPAddresses(ctx, test.addresses, 443)
+				if err != nil || conn != &connected || !slices.Equal(attempts, test.attempts) {
+					t.Fatalf("dial attempts %v, want %v, connection %v, error %v", attempts, test.attempts, conn, err)
+				}
+			})
+		})
+	}
+}
 
 func TestV2LinuxConfigDefaults(t *testing.T) {
 	if runtime.GOOS != "linux" {

@@ -607,12 +607,7 @@ func (s *v2Server) serve(w http.ResponseWriter, r *http.Request, group string, l
 		serveTCPStream(w, r, stream)
 		return
 	}
-	exit := &tunnelHandler{dialTarget: s.dialExit, allowTarget: func(protocol string, target netip.AddrPort) bool {
-		return local.exit.AllowsTargetWithPublicFilter(protocol, target, func(addr netip.Addr) bool {
-			local := s.internal.Load()
-			return local != nil && withinPrefixes(addr, *local)
-		})
-	}}
+	exit := s.exitHandler(local.exit)
 	if target.protocol == "udp" {
 		scope, _ := parseAllowed(target.udpScope)
 		exit.serveUDP(w, r, scope)
@@ -630,6 +625,22 @@ func (s *v2Server) serve(w http.ResponseWriter, r *http.Request, group string, l
 		return
 	}
 	serveTCPStream(w, r, conn)
+}
+
+func (s *v2Server) exitHandler(acl service.ProxyV2ExitACL) *tunnelHandler {
+	isInternal := func(addr netip.Addr) bool {
+		prefixes := s.internal.Load()
+		return prefixes != nil && withinPrefixes(addr, *prefixes)
+	}
+	return &tunnelHandler{
+		dialTarget: s.dialExit,
+		allowTarget: func(protocol string, target netip.AddrPort) bool {
+			return acl.AllowsTargetWithPublicFilter(protocol, target, isInternal)
+		},
+		publicTarget: func(addr netip.Addr) bool {
+			return service.ProxyV2PublicAddress(addr) && !isInternal(addr)
+		},
+	}
 }
 
 func v2RouteString(items []string) string {
