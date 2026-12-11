@@ -100,9 +100,22 @@ func (d *Daemon) reconcileIPsecLinks(ctx context.Context) error {
 		"connections":  len(connections),
 		"sas":          len(sas),
 	})
+	groupSpecs := make(map[string]ipsec.LinkGroupSpec, len(groups))
+	groupBackoff := make(map[string]ipsec.BackoffPolicy, len(groups))
+	groupRetention := make(map[string]int, len(groups))
+	for _, group := range groups {
+		normalized := group.Normalized()
+		groupSpecs[group.ID] = normalized
+		groupBackoff[group.ID] = group.Reconcile.Backoff
+		groupRetention[group.ID] = normalized.Reconcile.RotateRetentionSeconds
+	}
 	d.linuxObservation.setOperationPhase("observe_xfrm")
 	xfrmObservations, err := platformDriver.ObserveXFRMLinks(ctx, plan.Desired, instances, groups)
 	if err != nil {
+		d.recordIPsecReconcileError(now.Unix(), err)
+		return err
+	}
+	if err := d.recoverExpiredIPsecRuntimes(verified, plan.Desired, groupSpecs, instances, connections, sas, xfrmObservations, now); err != nil {
 		d.recordIPsecReconcileError(now.Unix(), err)
 		return err
 	}
@@ -128,15 +141,6 @@ func (d *Daemon) reconcileIPsecLinks(ctx context.Context) error {
 	if err := recoverUndesiredIPsecInstances(verified, groups, connections, sas, xfrmLinks, instances, now, plan.PolicyExcludedLinks); err != nil {
 		d.recordIPsecReconcileError(now.Unix(), err)
 		return fmt.Errorf("recover undesired ipsec resources: %w", err)
-	}
-	groupSpecs := make(map[string]ipsec.LinkGroupSpec, len(groups))
-	groupBackoff := make(map[string]ipsec.BackoffPolicy, len(groups))
-	groupRetention := make(map[string]int, len(groups))
-	for _, group := range groups {
-		normalized := group.Normalized()
-		groupSpecs[group.ID] = normalized
-		groupBackoff[group.ID] = group.Reconcile.Backoff
-		groupRetention[group.ID] = normalized.Reconcile.RotateRetentionSeconds
 	}
 	portGenerations := make(map[zone.ZonePath][]uint64)
 	for _, spec := range plan.Desired {
@@ -215,7 +219,7 @@ func (d *Daemon) reconcileIPsecLinks(ctx context.Context) error {
 		return err
 	}
 	d.publishIPsecObservation(now.Unix(), result.Instances, plan.Desired, sas, result.Actions, plan.Skipped, nil)
-	return nil
+	return d.reapRetiringIPsecRuntimes(ctx)
 }
 
 func (d *Daemon) ipsecReconcileDNSResolver() ipsec.DNSResolver {

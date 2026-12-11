@@ -105,8 +105,11 @@ func (d *Daemon) reconcileRouting(ctx context.Context) error {
 	}
 
 	for _, inst := range routingInstances {
-		if err := d.reconcileRoutingForInstance(ctx, verified, birdInstances, links, ipsecReconcile, inst, ars, config, now, forceReload); err != nil && firstErr == nil {
-			firstErr = err
+		if err := d.reconcileRoutingForInstance(ctx, verified, birdInstances, links, ipsecReconcile, inst, ars, config, now, forceReload); err != nil {
+			d.markRetirementRoutingReady(inst.Bird.NetNSName, false)
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
 
@@ -144,6 +147,7 @@ func (d *Daemon) reconcileRoutingForInstance(ctx context.Context, verified *core
 	spec := photonlinux.BuildBirdInstanceSpec(inst, routerID, config.IPsec.LinkGroups, ars, verified.ManagedZone)
 	instState.Overlays = spec.Overlays
 	spec.InterfacePolicies = inst.BirdInterfacePolicies(links, buildLinkOutputs(links, reconcile), spec)
+	spec.ExcludedInterfaces = d.retiringIPsecInterfaces(netnsName, true)
 	instState.ConfigPath = spec.ConfigPath
 	instState.ControlSocket = spec.ControlSocketPath
 	instState.PIDFile = spec.PIDFilePath
@@ -311,6 +315,7 @@ func (d *Daemon) reconcileRoutingForInstance(ctx context.Context, verified *core
 	}
 	if instState.State == birdInstanceStateRunning {
 		instState.LastFailure = nil
+		d.markRetirementRoutingReady(netnsName, true)
 	}
 	return nil
 }

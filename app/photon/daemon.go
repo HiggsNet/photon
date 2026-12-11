@@ -46,6 +46,7 @@ type Daemon struct {
 	ipsecDirty             bool
 	ipsecPrepareStandby    bool
 	ipsecTakeoverNotBefore time.Time
+	retiringIPsec          map[string]retiringIPsecRuntime
 	tunnelPeerActivity     map[zone.ZonePath]tunnelPeerActivity
 	routingDirty           bool
 	routingForceReload     bool
@@ -384,6 +385,12 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.logDebug("daemon", "startup_recovery_layer_begin", map[string]any{"layer": "ipsec"})
 	d.recoverIPsecLinksOnStart(ctx)
 	d.logDebug("daemon", "startup_recovery_layer_done", map[string]any{"layer": "ipsec"})
+	if len(d.retiringIPsec) > 0 {
+		d.firewallDirty = true
+		if _, err := d.flushFirewallReconcile(ctx); err != nil {
+			d.logWarn("firewall", "reconcile_failed", map[string]any{"error": err})
+		}
+	}
 	d.logDebug("daemon", "startup_recovery_layer_begin", map[string]any{"layer": "routing"})
 	d.routingDirty = true
 	if _, err := d.flushRoutingReconcile(ctx); err != nil {

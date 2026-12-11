@@ -86,6 +86,12 @@ func (d *NFTDriver) Apply(ctx context.Context, desired *FirewallDesiredState) (F
 	if err != nil {
 		return result, err
 	}
+	if len(desired.RetiringInterfaces) != 0 {
+		desired, err = d.preserveRetiringForwarding(ctx, desired, observed)
+		if err != nil {
+			return result, err
+		}
+	}
 	plan := PlanDiff(desired.Instance.ID, desired, observed)
 	commands := buildNFTApplyCommands(plan, desired)
 	if len(commands) == 0 {

@@ -223,6 +223,9 @@ type FirewallDesiredState struct {
 	HostIngress   []HostIngressRule
 	NatRedirects  []NatRedirectRule
 	NatSources    []NatSourceRule
+	// RetiringInterfaces may retain existing forwarding admission until BIRD
+	// and the kernel withdraw the old paths.
+	RetiringInterfaces []string
 }
 
 // Rule is a single backend-agnostic firewall rule.

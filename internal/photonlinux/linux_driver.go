@@ -141,6 +141,24 @@ func (r *LinuxDriver) ApplyIPsecAction(ctx context.Context, action transportipse
 	return plan, err
 }
 
+// RetireIPsecRuntime is called only after routing has withdrawn the interface.
+func (r *LinuxDriver) RetireIPsecRuntime(ctx context.Context, spec transportipsec.TransportLinkSpec, netns transportipsec.NetNSSpec) error {
+	// Close the listener for this connection before terminating its SAs so
+	// parallel inbound negotiation cannot recreate the retiring runtime.
+	if err := r.ipsecDriver.UnloadConnection(ctx, spec.TransportID); err != nil {
+		return fmt.Errorf("unload connection: %w", err)
+	}
+	if err := r.ipsecDriver.TerminateSA(ctx, spec.TransportID); err != nil {
+		return fmt.Errorf("terminate sa: %w", err)
+	}
+	if driver, ok := r.xfrmDriver.(interface {
+		DeleteOwnedInterface(context.Context, transportipsec.NetNSSpec, string, uint32) error
+	}); ok {
+		return driver.DeleteOwnedInterface(ctx, netns, spec.InterfaceName, spec.XFRMIfID)
+	}
+	return r.xfrmDriver.DeleteInterface(ctx, spec.InterfaceName)
+}
+
 type ipsecLifecycleSubscriber interface {
 	SubscribeLifecycleEvents(context.Context) (<-chan transportipsec.VICIEvent, func(), error)
 }

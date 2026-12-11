@@ -17,7 +17,7 @@ func BuildFirewallPolicyInput(spec firewall.FirewallInstanceSpec, ars *routing.A
 	if ars == nil || verified == nil {
 		return input
 	}
-	runtimeNetNS := namespaces.runtimeTarget(spec.NetNS)
+	runtimeNetNS := namespaces.RuntimeTarget(spec.NetNS)
 
 	// Local assigned prefixes (AssignedTo == managed zone).
 	managedZone := verified.ManagedZone
@@ -52,7 +52,7 @@ func BuildFirewallPolicyInput(spec firewall.FirewallInstanceSpec, ars *routing.A
 	// namespace. This keeps routing as the sole authority for veth names.
 	for _, inst := range instances {
 		if inst.Enabled &&
-			namespaces.runtimeTarget(inst.Bird.NetNSName) == runtimeNetNS &&
+			namespaces.RuntimeTarget(inst.Bird.NetNSName) == runtimeNetNS &&
 			inst.Upstream != nil &&
 			inst.Upstream.Enabled &&
 			inst.Upstream.Veth.MeshInterface != "" {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -250,6 +251,9 @@ func buildConfig(spec BirdInstanceSpec, importSet, exportSet []netip.Prefix) Bir
 	}
 	interfaceBlocks := make([]BabelInterfaceBlock, 0, len(spec.InterfacePolicies))
 	for _, policy := range spec.InterfacePolicies {
+		if slices.Contains(spec.ExcludedInterfaces, policy.InterfaceName) {
+			continue
+		}
 		block := BabelInterfaceBlock{
 			InterfacePattern: policy.InterfaceName,
 			InterfaceType:    BabelInterfaceTypeWireless,
@@ -318,7 +322,7 @@ func buildConfig(spec BirdInstanceSpec, importSet, exportSet []netip.Prefix) Bir
 			Name:             babelName,
 			IPv4Table:        ipv4Table,
 			IPv6Table:        ipv6Table,
-			InterfacePattern: renderInterfacePatterns(interfacePatterns),
+			InterfacePattern: renderInterfacePatterns(interfacePatterns, spec.ExcludedInterfaces),
 			InterfaceType:    BabelInterfaceTypeWireless,
 			RTTMetrics:       true,
 			MetricBase:       spec.MetricBase,
@@ -344,10 +348,13 @@ func buildConfig(spec BirdInstanceSpec, importSet, exportSet []netip.Prefix) Bir
 
 // renderInterfacePatterns renders multiple BIRD interface patterns as a
 // comma-separated list of quoted strings, e.g. "phx*", "wg*".
-func renderInterfacePatterns(patterns []string) string {
-	quoted := make([]string, len(patterns))
-	for i, p := range patterns {
-		quoted[i] = fmt.Sprintf("%q", p)
+func renderInterfacePatterns(patterns, excluded []string) string {
+	quoted := make([]string, 0, len(excluded)+len(patterns))
+	for _, name := range excluded {
+		quoted = append(quoted, fmt.Sprintf("-%q", name))
+	}
+	for _, p := range patterns {
+		quoted = append(quoted, fmt.Sprintf("%q", p))
 	}
 	return strings.Join(quoted, ", ")
 }

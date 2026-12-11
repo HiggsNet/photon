@@ -91,6 +91,10 @@ func (d *Daemon) reconcileFirewall(ctx context.Context) error {
 			}
 			continue
 		}
+		netns := config.Netns.RuntimeTarget(spec.NetNS)
+		if !spec.IsHost {
+			desired.RetiringInterfaces = d.retiringIPsecInterfaces(netns, false)
+		}
 		resolvedBackend, preflight, resolveErr := func() (string, firewall.FirewallPreflight, error) {
 			d.linuxObservation.setOperationPhase("preflight")
 			defer d.gossipDriver.LogSlowOperation("firewall", "firewall_preflight", time.Now(), d.gossipDriver.PendingEventCount())
@@ -137,6 +141,9 @@ func (d *Daemon) reconcileFirewall(ctx context.Context) error {
 		}
 		entry.Generation = result.Generation
 		entry.LastFailure = nil
+		if !spec.IsHost {
+			d.markRetirementFirewallReady(netns)
+		}
 	}
 
 	summary.LastFailure = firstErr

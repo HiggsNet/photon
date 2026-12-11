@@ -281,6 +281,27 @@ func TestBabelTwoNodeRootSmoke(t *testing.T) {
 		t.Fatal("BIRD B did not learn route 10.0.1.0/24 from A within 20s")
 	}
 	t.Logf("Babel two-node root smoke: B learned route 10.0.1.0/24 from A")
+
+	// Keep the veth up and withdraw it from Babel through the same negative
+	// pattern used for a retiring XFRM interface.
+	pattern := renderInterfacePatterns([]string{"hgbird*"}, []string{vethB})
+	withdrawn := strings.Replace(cfgB, fmt.Sprintf("interface %q", vethB), "interface "+pattern, 1)
+	if err := os.WriteFile(specB.ConfigPath, []byte(withdrawn), 0644); err != nil {
+		t.Fatal(err)
+	}
+	client := NewClient(specB.ControlSocketPath, 5*time.Second)
+	if err := client.Configure(ctx, specB.ConfigPath); err != nil {
+		t.Fatalf("exclude retiring interface: %v", err)
+	}
+	for range 20 {
+		interfaces, birdErr := client.Raw(ctx, "show babel interfaces")
+		routes, routeErr := exec.CommandContext(ctx, "ip", "-n", nsB, "route", "show", "10.0.1.0/24").CombinedOutput()
+		if birdErr == nil && routeErr == nil && !strings.Contains(interfaces, vethB) && !strings.Contains(string(routes), vethB) {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	t.Fatalf("retiring interface %s remains in Babel or the kernel route", vethB)
 }
 
 // TestBabelImportFilterNegativeRootSmoke verifies that a real BIRD/Babel

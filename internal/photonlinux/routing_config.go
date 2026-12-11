@@ -237,7 +237,7 @@ func parsePrefixList(items []string) ([]netip.Prefix, error) {
 	return out, nil
 }
 
-func (config NetNSConfig) runtimeTarget(name string) string {
+func (config NetNSConfig) RuntimeTarget(name string) string {
 	if spec, ok := config.Names[name]; ok {
 		return NetNSTarget(spec)
 	}
@@ -364,7 +364,7 @@ func parseRoutingInstance(yi RoutingInstanceYAML, netnsCfg NetNSConfig, dataDir 
 	if !ok {
 		return RoutingInstance{}, fmt.Errorf("netns %q not found in netns section", yi.NetNS)
 	}
-	netnsName := netnsCfg.runtimeTarget(yi.NetNS)
+	netnsName := netnsCfg.RuntimeTarget(yi.NetNS)
 	// path netns requires router_id_label
 	if spec.Kind == ipsec.NetNSPath && yi.RouterIDLabel == "" {
 		return RoutingInstance{}, fmt.Errorf("router_id_label is required when netns uses path mode")

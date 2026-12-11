@@ -154,6 +154,22 @@ func (d SystemXFRMDriver) DeleteInterface(ctx context.Context, name string) erro
 	})
 }
 
+// DeleteOwnedInterface checks the runtime identity in its explicit namespace.
+func (d SystemXFRMDriver) DeleteOwnedInterface(ctx context.Context, netns NetNSSpec, name string, ifID uint32) error {
+	return executeXFRMError(ctx, d, "delete interface "+name, func(ctx context.Context, raw SystemXFRMDriver) error {
+		_, inventory, err := raw.inspectLinksInNamespace(ctx, netns.Normalized(), nil)
+		if err != nil {
+			return err
+		}
+		for _, link := range inventory {
+			if link.InterfaceName == name && link.XFRMIfID == ifID {
+				return raw.mutateLink(ctx, netns.Normalized(), name, xfrmMutation{kind: xfrmDelete}, "link", "delete", name)
+			}
+		}
+		return nil
+	})
+}
+
 func (d SystemXFRMDriver) AssignAddress(ctx context.Context, spec TransportLinkSpec, address string) error {
 	spec = cloneXFRMSpec(spec)
 	return executeXFRMError(ctx, d, "assign address "+spec.InterfaceName, func(ctx context.Context, raw SystemXFRMDriver) error {

@@ -2,6 +2,7 @@ package photonlinux
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -152,6 +153,49 @@ func (r *LinuxDriver) KernelRoutes(ctx context.Context, netns, family string) (s
 	return namespaceLabel(spec), string(output), err
 }
 
+// KernelForwardingInterfaces includes every next hop in each routing table.
+// Kernel-owned connected/local routes disappear with the interface itself.
+func (r *LinuxDriver) KernelForwardingInterfaces(ctx context.Context, netns transportipsec.NetNSSpec) (map[string]bool, error) {
+	runner := r.kernelRouteRunner
+	if runner == nil {
+		runner = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			return exec.CommandContext(ctx, name, args...).CombinedOutput()
+		}
+	}
+	result := make(map[string]bool)
+	for _, family := range []string{"ipv4", "ipv6"} {
+		name, args, err := kernelRouteCommand(netns, family, "-j")
+		if err != nil {
+			return nil, err
+		}
+		output, err := runner(ctx, name, append(args, "table", "all")...)
+		if err != nil {
+			return nil, fmt.Errorf("list %s routes: %w", family, err)
+		}
+		var routes []struct {
+			Dev, Protocol, Gateway string
+			Nexthops               []struct{ Dev string }
+		}
+		if err := json.Unmarshal(output, &routes); err != nil {
+			return nil, fmt.Errorf("parse %s routes: %w", family, err)
+		}
+		for _, route := range routes {
+			if route.Protocol == "kernel" && route.Gateway == "" && len(route.Nexthops) == 0 {
+				continue
+			}
+			if route.Dev != "" {
+				result[route.Dev] = true
+			}
+			for _, hop := range route.Nexthops {
+				if hop.Dev != "" {
+					result[hop.Dev] = true
+				}
+			}
+		}
+	}
+	return result, nil
+}
+
 func (r *LinuxDriver) networkNamespace(name string) (transportipsec.NetNSSpec, bool) {
 	if spec, ok := r.networkNamespaces[name]; ok {
 		return spec.Normalized(), true
@@ -166,7 +210,7 @@ func (r *LinuxDriver) networkNamespace(name string) (transportipsec.NetNSSpec, b
 	return transportipsec.NetNSSpec{}, false
 }
 
-func kernelRouteCommand(spec transportipsec.NetNSSpec, family string) (string, []string, error) {
+func kernelRouteCommand(spec transportipsec.NetNSSpec, family string, options ...string) (string, []string, error) {
 	familyFlag := "-4"
 	if family == "ipv6" {
 		familyFlag = "-6"
@@ -174,7 +218,7 @@ func kernelRouteCommand(spec transportipsec.NetNSSpec, family string) (string, [
 		return "", nil, fmt.Errorf("unsupported address family %q", family)
 	}
 	spec = spec.Normalized()
-	routeArgs := []string{familyFlag, "route", "show"}
+	routeArgs := append(append([]string{familyFlag}, options...), "route", "show")
 	switch spec.Kind {
 	case transportipsec.NetNSHost:
 		return "ip", routeArgs, nil

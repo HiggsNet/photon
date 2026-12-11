@@ -119,6 +119,8 @@ type BirdInstanceSpec struct {
 	// Multiple patterns allow one BIRD instance to discover interfaces from
 	// multiple overlays sharing the same netns.
 	InterfacePatterns []string `yaml:"interface_patterns,omitempty" json:"interface_patterns,omitempty"`
+	// ExcludedInterfaces are owned interfaces being withdrawn before teardown.
+	ExcludedInterfaces []string `yaml:"-" json:"-"`
 
 	// InterfacePattern is retained for backward compatibility. When non-empty,
 	// it is appended to InterfacePatterns. New code should use InterfacePatterns.

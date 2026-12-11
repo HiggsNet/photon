@@ -2,7 +2,7 @@
 
 Photon 是一个实验性的“信任优先” mesh VPN 控制平面。它不把任何单节点的本地配置当成全网真相，而是先维护一份可验证、最终一致的 Zone 状态数据库，再由每个节点的 daemon 把已验证状态收敛成本机的 gossip、IPsec/XFRM、BIRD/Babel、firewall、health 和 observer 等运行时配置。
 
-当前 Linux 版本为 [v0.8.0](https://github.com/HiggsNet/photon/releases/tag/v0.8.0)，提供 amd64/arm64 归档和双架构容器镜像。本版让 Gossip 复用双向 TLS 长连接同步目录及 Zone 快照，减少 IPsec 首轮同步等待，并在 Observer 的 Overlay 和 Health 页面按父 Zone 分组展示链路。升级前先备份配置、身份和数据库，参见 [升级与回退说明](docs/new/linux-release-testing.md)、[兼容性说明](docs/operator-compatibility.md) 与 [发布说明](docs/releases/v0.8.0.md)。
+当前 Linux 版本为 [v0.8.2](https://github.com/HiggsNet/photon/releases/tag/v0.8.2)，提供 amd64/arm64 归档和双架构容器镜像。本版修复 IPsec 端口轮换后重启可能遗留旧 XFRM 接口，导致 Babel 仍选用该接口而防火墙丢弃转发流量的问题。升级前先备份配置、身份和数据库，参见 [升级与回退说明](docs/new/linux-release-testing.md)、[兼容性说明](docs/operator-compatibility.md) 与 [发布说明](docs/releases/v0.8.2.md)。
 
 - 整体架构与模块划分：[docs/new/overall.md](docs/new/overall.md)
 - 详细设计文档：[docs/design.md](docs/design.md)
@@ -13,13 +13,13 @@ Linux `amd64` / `arm64` 可直接从最新 GitHub Release 安装（默认安装 
 `photon-services` 和 `photon.service`）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/HiggsNet/photon/v0.8.0/contrib/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/HiggsNet/photon/v0.8.2/contrib/install.sh | sh
 ```
 
 更新到最新 Release：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/HiggsNet/photon/v0.8.0/contrib/update.sh | sh
+curl -fsSL https://raw.githubusercontent.com/HiggsNet/photon/v0.8.2/contrib/update.sh | sh
 ```
 
 安装和更新会在替换二进制前检查完整数据面依赖，包括 `ip`、`ping`、
@@ -60,7 +60,7 @@ tarball。已有 `/usr/local/bin` 安装可用 `--tarball` 继续更新。迁移
 需要在同一主机额外运行一个管理节点时，显式传入 `--admin`：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/HiggsNet/photon/v0.8.0/contrib/install.sh | \
+curl -fsSL https://raw.githubusercontent.com/HiggsNet/photon/v0.8.2/contrib/install.sh | \
   sudo sh -s -- --admin
 ```
 
